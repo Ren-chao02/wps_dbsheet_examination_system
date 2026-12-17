@@ -70,13 +70,13 @@ describe('能力图谱数据完整性', () => {
   describe('ruleActions 合法性', () => {
     const validSet = new Set<string>(VALID_RULE_ACTIONS);
 
-    it('VALID_RULE_ACTIONS 恰好 26 个（与 rule-engine handler 1:1）', () => {
-      expect(VALID_RULE_ACTIONS).toHaveLength(26);
+    it('VALID_RULE_ACTIONS 恰好 32 个（与实测可自动判分 handler 对齐）', () => {
+      expect(VALID_RULE_ACTIONS).toHaveLength(32);
       // 自身无重复
-      expect(new Set(VALID_RULE_ACTIONS).size).toBe(26);
+      expect(new Set(VALID_RULE_ACTIONS).size).toBe(32);
     });
 
-    it('所有能力的 ruleActions 都在 26 种合法 action 内', () => {
+    it('所有能力的 ruleActions 都在 32 种合法 action 内', () => {
       const invalid: string[] = [];
       for (const cap of CAPABILITY_GRAPH) {
         for (const action of cap.ruleActions) {
@@ -86,7 +86,7 @@ describe('能力图谱数据完整性', () => {
       expect(invalid, `非法 action: ${invalid.join('; ')}`).toEqual([]);
     });
 
-    it('26 个 action 全部被至少一个能力引用（无死 action）', () => {
+    it('32 个 action 全部被至少一个能力引用（无死 action）', () => {
       const used = new Set<string>();
       for (const cap of CAPABILITY_GRAPH) {
         for (const action of cap.ruleActions) used.add(action);

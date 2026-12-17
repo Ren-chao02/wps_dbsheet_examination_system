@@ -89,6 +89,7 @@ function hasCreationIntent(table: string, question?: QuestionContext | null): bo
 const FIELD_ACTIONS = new Set([
   'check_field', 'check_field_count', 'check_field_default', 'check_field_format', 'check_field_formula',
   'check_field_link_multiple', 'check_field_options', 'check_field_required', 'check_field_unique',
+  'check_field_prop', 'check_lookup_config', 'check_primary_field',
 ]);
 /** 考点 = "关联指向对了" → 额外 requires 目标表 */
 const LINK_ACTIONS = new Set(['check_field_link_target', 'check_linked_record']);
@@ -97,6 +98,7 @@ const CREATES_VIEW = new Set(['check_view_exists']);
 /** 考点 = "视图配对了" → requires 视图（视图是前序题的产物） */
 const VIEW_CONFIG_ACTIONS = new Set([
   'check_view_filter', 'check_view_sort', 'check_view_group', 'check_view_field_hidden', 'check_view_type',
+  'check_view_records',
 ]);
 /** 考点 = "记录做对了" → requires 表（且表里要有记录） */
 const RECORD_ACTIONS = new Set([
@@ -104,7 +106,7 @@ const RECORD_ACTIONS = new Set([
 ]);
 /** 表单类 → requires 表 + creates 表单 */
 const FORM_ACTIONS = new Set([
-  'check_form_exists', 'check_form_fields', 'check_form_field_required', 'check_form_settings',
+  'check_form_exists', 'check_form_fields', 'check_form_field_required', 'check_form_field_props', 'check_form_settings',
 ]);
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -174,6 +176,9 @@ export function derivePrerequisites(
       requires.tables.push(table);
       const form = str(params.formName);
       if (form) creates.views.push({ table, view: form });
+    } else if (action === 'check_dashboard_exists') {
+      const dash = str(params.dashboardName);
+      if (dash) creates.tables.push(dash);
     } else {
       // 引擎未实现的 action（verify_* 系列）或空 action：不猜，交人工
       unresolved.push(action || '(空 action)');

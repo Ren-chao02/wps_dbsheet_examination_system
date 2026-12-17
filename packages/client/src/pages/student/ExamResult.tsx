@@ -1,34 +1,33 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Card, Statistic, Row, Col, Collapse, Tag, Spin, Empty, message, Result, Tooltip, Button, Typography, Space } from 'antd';
-import { TrophyOutlined, CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined, ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  Card, Tag, Spin, Empty, message, Result, Button, Typography, Space, Statistic, Segmented,
+} from 'antd';
+import {
+  TrophyOutlined, CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined,
+  ArrowLeftOutlined, ReloadOutlined, CommentOutlined,
+} from '@ant-design/icons';
 import api from '../../services/api';
-import type { StudentSubmission } from '../../types';
-import { friendlyRuleMessage } from '../../utils/rule-message';
+import type { StudentSubmission, SubmissionDetail } from '../../types';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 
-const actionLabels: Record<string, string> = {
-  check_table_exists: '表存在',
-  check_table_name: '表名称',
-  check_table_count: '表数量',
-  check_field: '字段检查',
-  check_field_count: '字段数量',
-  check_field_required: '必填设置',
-  check_field_formula: '公式字段',
-  check_linked_record: '关联记录',
-  check_view_exists: '视图存在',
-  check_view_type: '视图类型',
-  check_view_filter: '视图筛选',
-  check_view_sort: '视图排序',
-  check_view_group: '视图分组',
-  check_form_exists: '表单存在',
-  check_form_fields: '表单字段',
-  check_form_settings: '表单设置',
-  check_record_exists: '记录存在',
-  check_record_value: '记录值',
-  check_record_count: '记录数量',
-};
+/**
+ * 历史脏数据防御：旧版自动判分曾把「自动判分完成…」写进 graderComment，
+ * 这类机器文案不是教师评语，学生端不展示（新版服务端已停写，见 grading-service）
+ */
+function isSystemComment(comment: string | null | undefined): boolean {
+  return !!comment && comment.startsWith('自动判分');
+}
+
+/** 题目判定状态：待复核（未定分）/ 通过 / 未通过 */
+function detailStatus(detail: SubmissionDetail): 'correct' | 'wrong' | 'review' {
+  if (detail.isCorrect === null || detail.isCorrect === undefined) return 'review';
+  return detail.isCorrect ? 'correct' : 'wrong';
+}
+
+// 数字统一等宽（tabular-nums），得分不跳动
+const tabular = { fontVariantNumeric: 'tabular-nums' } as const;
 
 export function ExamResultPage() {
   const { id } = useParams<{ id: string }>();
@@ -38,6 +37,8 @@ export function ExamResultPage() {
   // 加载失败不再是死路：给「重试」与「返回我的考试」出口
   const [loadError, setLoadError] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  // 逐题得分的筛选
+  const [detailFilter, setDetailFilter] = useState<'all' | 'correct' | 'wrong' | 'review'>('all');
 
   useEffect(() => {
     setLoading(true);
@@ -131,91 +132,135 @@ export function ExamResultPage() {
     );
   }
 
-  const passed = submission.exam?.passScore ? (submission.totalScore ?? 0) >= submission.exam.passScore : null;
+  const totalScore = submission.totalScore ?? 0;
+  const examTotal = submission.exam?.totalScore ?? 0;
+  const passScore = submission.exam?.passScore ?? null;
+  const passed = passScore !== null && passScore !== undefined ? totalScore >= passScore : null;
+
+  const details = submission.details || [];
+  const correctCount = details.filter((d) => detailStatus(d) === 'correct').length;
+  const wrongCount = details.filter((d) => detailStatus(d) === 'wrong').length;
+  const reviewCount = details.filter((d) => detailStatus(d) === 'review').length;
+  const filteredDetails = detailFilter === 'all' ? details : details.filter((d) => detailStatus(d) === detailFilter);
+
+  // 只展示真实教师评语（过滤历史遗留的系统文案）
+  const teacherComment = isSystemComment(submission.graderComment) ? null : submission.graderComment;
 
   return (
     <div className="page-container" style={{ maxWidth: 900 }}>
       {backHeader}
+
+      {/* ── 成绩总览：与全站一致的素色卡片 ── */}
       <Card>
-        <Result
-          status={passed ? 'success' : 'error'}
-          title={submission.exam?.title}
-          subTitle={passed !== null ? (passed ? '恭喜通过！' : '未通过，继续加油！') : undefined}
-        />
-        <Row gutter={24} justify="center" style={{ marginBottom: 32 }}>
-          <Col><Statistic title="总分" value={submission.totalScore ?? 0} suffix={`/ ${submission.exam?.totalScore}`} prefix={<TrophyOutlined />} /></Col>
-          {submission.exam?.passScore !== null && (
-            <Col><Statistic title="及格线" value={submission.exam?.passScore} /></Col>
+        <div style={{ textAlign: 'center', marginBottom: 8 }}>
+          <Text type="secondary" style={{ fontSize: 13 }}>考试名称</Text>
+          <Title level={4} style={{ margin: '4px 0 10px' }}>{submission.exam?.title ?? '未命名考试'}</Title>
+          {passed !== null && (
+            <Tag
+              icon={passed ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
+              color={passed ? 'success' : 'error'}
+              style={{ fontSize: 13, padding: '2px 12px' }}
+            >
+              {passed ? '通过' : '未通过'}
+            </Tag>
           )}
-        </Row>
+        </div>
+        <div style={{ margin: '20px 0 8px' }}>
+          <Statistic
+            title="总分"
+            value={totalScore}
+            suffix={<Text type="secondary" style={{ fontSize: 14, ...tabular }}>/ {examTotal}</Text>}
+            prefix={<TrophyOutlined />}
+            valueStyle={{ ...tabular }}
+            style={{ textAlign: 'center' }}
+          />
+          {passScore !== null && passScore !== undefined && (
+            <div style={{ marginTop: 8, textAlign: 'center', color: '#8c8c8c', fontSize: 13, ...tabular }}>
+              及格线 {passScore} 分
+            </div>
+          )}
+        </div>
 
-        {submission.graderComment && (
-          <Card type="inner" title="教师评语" style={{ marginBottom: 24, background: '#f6ffed' }}>
-            {submission.graderComment}
-          </Card>
+        {teacherComment && (
+          <div
+            style={{
+              marginTop: 8,
+              padding: '12px 16px',
+              borderRadius: 8,
+              background: '#fafafa',
+              display: 'flex',
+              gap: 10,
+              alignItems: 'flex-start',
+            }}
+          >
+            <CommentOutlined style={{ color: '#8c8c8c', marginTop: 3 }} />
+            <div>
+              <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 2 }}>教师评语</div>
+              <div style={{ fontSize: 14, lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>{teacherComment}</div>
+            </div>
+          </div>
         )}
-
-        <Collapse
-          items={(submission.details || []).map((detail, i) => {
-            const vrs = detail.verificationResults || [];
-            const passedCount = vrs.filter(vr => vr.passed && !vr.needsReview).length;
-            const failedCount = vrs.filter(vr => !vr.passed && !vr.needsReview).length;
-
-            return {
-              key: detail.id,
-              label: (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                  <span>第 {i + 1} 题：{detail.question?.title}</span>
-                  <span>
-                    {detail.isCorrect !== null && (
-                      <Tag icon={detail.isCorrect ? <CheckCircleOutlined /> : <CloseCircleOutlined />} color={detail.isCorrect ? 'success' : 'error'}>
-                        {detail.score}/{detail.question?.score}分
-                      </Tag>
-                    )}
-                  </span>
-                </div>
-              ),
-              children: (
-                <div>
-                  <p><strong>得分：</strong>{detail.score}/{detail.question?.score}</p>
-
-                  {vrs.length > 0 && (
-                    <div style={{ marginTop: 12 }}>
-                      <strong style={{ display: 'block', marginBottom: 8 }}>判分详情：</strong>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {vrs.map(vr => (
-                          <Tooltip
-                            key={vr.id}
-                            // 缺表类错误翻成人话（"先去建这张表"）；其余 message 原样展示
-                            title={friendlyRuleMessage(vr.errorMessage) || `${actionLabels[vr.action] || vr.action}`}
-                          >
-                            <Tag
-                              color={vr.needsReview ? 'warning' : vr.passed ? 'success' : 'error'}
-                              style={{ marginBottom: 4 }}
-                            >
-                              {actionLabels[vr.action] || vr.action}
-                              {vr.needsReview ? (
-                                <><ExclamationCircleOutlined /> 待复核</>
-                              ) : vr.passed ? (
-                                <> ✓ ({vr.score}分)</>
-                              ) : (
-                                <> ✗ (0分)</>
-                              )}
-                            </Tag>
-                          </Tooltip>
-                        ))}
-                      </div>
-                      <div style={{ marginTop: 8, fontSize: 12, color: '#888' }}>
-                        通过 {passedCount} 项，未通过 {failedCount} 项
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ),
-            };
-          })}
-        />
       </Card>
+
+      {/* ── 逐题得分：仅题名与得分，不展示判分规则明细 ── */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '24px 0 12px', flexWrap: 'wrap', gap: 8 }}>
+        <Title level={5} style={{ margin: 0 }}>逐题得分</Title>
+        {details.length > 0 && (
+          <Segmented
+            value={detailFilter}
+            onChange={(v) => setDetailFilter(v as typeof detailFilter)}
+            options={[
+              { label: `全部 ${details.length}`, value: 'all' },
+              { label: `通过 ${correctCount}`, value: 'correct' },
+              { label: `未通过 ${wrongCount}`, value: 'wrong' },
+              ...(reviewCount > 0 ? [{ label: `待定分 ${reviewCount}`, value: 'review' as const }] : []),
+            ]}
+          />
+        )}
+      </div>
+      {filteredDetails.length === 0 ? (
+        <Card><Empty description={detailFilter === 'all' ? '暂无得分明细' : '该分类下没有题目'} /></Card>
+      ) : (
+        <div style={{ background: '#fff', border: '1px solid #f0f0f0', borderRadius: 8, overflow: 'hidden' }}>
+          {filteredDetails.map((detail, i) => {
+            const qScore = detail.question?.score ?? 0;
+            const dScore = detail.score ?? 0;
+            const status = detailStatus(detail);
+
+            return (
+              <div
+                key={detail.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: '13px 20px',
+                  minHeight: 48,
+                  borderTop: i > 0 ? '1px solid #f5f5f5' : undefined,
+                }}
+              >
+                <span style={{ color: '#8c8c8c', ...tabular }}>{String(i + 1).padStart(2, '0')}</span>
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14 }}>
+                  {detail.question?.title ?? '未命名题目'}
+                </span>
+                {status === 'review' ? (
+                  <Tag icon={<ExclamationCircleOutlined />} color="warning" style={{ marginInlineEnd: 0 }}>
+                    待定分
+                  </Tag>
+                ) : (
+                  <Tag
+                    icon={status === 'correct' ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
+                    color={status === 'correct' ? 'success' : 'error'}
+                    style={{ ...tabular, marginInlineEnd: 0 }}
+                  >
+                    {dScore}/{qScore} 分
+                  </Tag>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

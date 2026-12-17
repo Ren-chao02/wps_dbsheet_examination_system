@@ -58,6 +58,8 @@ interface SheetInfo {
   id: number;
   name: string;
   primaryFieldId?: string;
+  sheetType?: string;
+  recordsCount?: number;
   fields?: FieldInfo[];
   views?: ViewInfo[];
 }
@@ -68,6 +70,7 @@ interface FieldInfo {
   type: string;
   required?: boolean;
   items?: { value: string; color?: number; id?: string }[];
+  allowAddItemWhileInputting?: boolean;
   linkSheet?: string | number;
   linkView?: string;
   multipleLinks?: boolean;
@@ -687,16 +690,29 @@ const ruleHandlers: Record<string, RuleHandler> = {
       };
     }
 
-    const linkFields = (sheet.fields || []).filter(f => f.type === 'Link');
+    const linkFields = (sheet.fields || []).filter(f => {
+      const t = canonicalType(f.type);
+      return t === 'link' || t === 'one_way_link';
+    });
+    const resolveTargetName = (f: FieldInfo): string | undefined => {
+      const raw = f.linkSheet ?? f.data?.linkSheet ?? f.data?.link_sheet;
+      if (raw === undefined || raw === null || raw === '') return undefined;
+      const byId = schema.detail.sheets.find(s => s.id === Number(raw));
+      return byId?.name ?? String(raw);
+    };
     if (params.targetTable) {
-      const matching = linkFields.find(f => f.linkSheet === params.targetTable);
+      const matching = linkFields.find(f => {
+        const raw = f.linkSheet ?? f.data?.linkSheet ?? f.data?.link_sheet;
+        const resolved = resolveTargetName(f);
+        return resolved === params.targetTable || String(raw) === String(params.targetTable);
+      });
       return {
         passed: !!matching,
         score: 0,
         expected: { tableName: params.tableName, fieldType: 'Link', targetTable: params.targetTable },
         actual: {
           tableName: params.tableName,
-          linkFields: linkFields.map(f => ({ name: f.name, linkSheet: f.linkSheet })),
+          linkFields: linkFields.map(f => ({ name: f.name, linkSheet: resolveTargetName(f) })),
         },
         errorMessage: matching
           ? undefined
@@ -748,37 +764,9 @@ const ruleHandlers: Record<string, RuleHandler> = {
       };
     }
 
-    // ⚠️ WPS v7 的 /schema/query **不返回视图的筛选条件**。
-    //
-    // 这不是推测：2026-10-11 在真实表格上验证过 —— 界面上确实配了筛选（肉眼可见），
-    // 但接口返回的视图对象里只有 id/name/type/records_count/sort/group/fields_attribute，
-    // 递归扫所有键名也找不到任何 filter 相关字段。而 sort 和 group 是返回的
-    // （结构见下方 check_view_sort / check_view_group），所以这是筛选独有的缺失。
-    //
-    // 后果：下面那套「拿 filter 数据比对」的逻辑永远拿不到数据，会把**每个**学生
-    // 都判成不通过 —— 做对了也 0 分，而且不标记、不提示，老师只会看到"全班都错"。
-    //
-    // 所以先判断"接口到底有没有给筛选数据"：
-    //   - 一点都没有 → 这是判不了的，转人工复核（遵循项目约定：判不了的不要硬判）
-    //   - 有（将来接口补上，或走 v3）→ 正常走下面的自动判定
-    // 这样写成"前置守卫"而不是直接写死 needsReview，是为了让接口一旦支持就自动恢复。
-    const hasAnyFilterData = (sheet.views || []).some((v: any) => !!v.filter);
-    if (!hasAnyFilterData) {
-      return {
-        passed: false,
-        score: 0,
-        expected: params,
-        actual: {
-          tableName: params.tableName,
-          viewName: params.viewName,
-          availableViews: (sheet.views || []).map((v: any) => v.name),
-          note: '接口未返回任何视图的筛选条件',
-        },
-        errorMessage: '当前 WPS 接口不返回视图的筛选条件，无法自动判定，需人工复核',
-        needsReview: true,
-      };
-    }
-
+    // 2026-12-17 实测（真实表格 clVCfCeSz3zW）：WPS v7 /schema/query 已完整返回 view.filter
+    // （结构：{ mode, conditions: [{ field, criteria: { op, values: [{ type, value }] } }] }）。
+    // 因此不再因缺少 filter 转人工复核：未配置筛选直接判定不通过。
     const reqCriteria: any[] = params.criteria || [];
     const minCriteria = params.minCriteria || 0;
 
@@ -1089,12 +1077,20 @@ const ruleHandlers: Record<string, RuleHandler> = {
     const data = field.data || {};
     const actualValue = field.defaultValue ?? data.default_value ?? data.defaultValue ?? data.defValue;
     const actualType = field.defaultValueType ?? data.default_value_type ?? data.defaultValueType;
-    const hasDefault = actualValue !== undefined && actualValue !== null && actualValue !== '';
+    const hasActualValue = actualValue !== undefined && actualValue !== null && actualValue !== '';
+    // 日期设为「记录创建日」时 v7 返回 default_value="" 且 default_value_type="RecordCreateTime"，
+    // 联系人设为「当前用户」同理；只要 defaultValueType 非空且非 Normal/None 即视为已配置默认值。
+    const hasDefaultType =
+      actualType !== undefined &&
+      actualType !== null &&
+      !['', 'normal', 'none'].includes(String(actualType).toLowerCase());
+    const hasDefault = hasActualValue || hasDefaultType;
+    const expectedType = params.defaultType ?? params.defaultValueType;
 
     const passed = params.defaultValue
-      ? hasDefault && String(actualValue).includes(String(params.defaultValue))
-      : hasDefault && (params.defaultType
-          ? String(actualType || '').toLowerCase().includes(String(params.defaultType).toLowerCase())
+      ? hasActualValue && String(actualValue).includes(String(params.defaultValue))
+      : hasDefault && (expectedType
+          ? String(actualType || '').toLowerCase().includes(String(expectedType).toLowerCase())
           : true);
 
     return {
@@ -1104,7 +1100,7 @@ const ruleHandlers: Record<string, RuleHandler> = {
         tableName: params.tableName,
         fieldName: params.fieldName,
         defaultValue: params.defaultValue,
-        defaultType: params.defaultType,
+        defaultType: expectedType,
       },
       actual: {
         tableName: params.tableName,
@@ -1288,7 +1284,7 @@ const ruleHandlers: Record<string, RuleHandler> = {
       };
     }
 
-    const linkSheetId = field.linkSheet || field.data?.link_sheet;
+    const linkSheetId = field.linkSheet ?? field.data?.linkSheet ?? field.data?.link_sheet;
     if (!linkSheetId) {
       return {
         passed: false,
@@ -1347,9 +1343,9 @@ const ruleHandlers: Record<string, RuleHandler> = {
 
     const type = canonicalType(field.type);
     const expected = params.multiple !== false;
-    const actual = field.data?.multiple_links ?? field.multipleLinks ?? null;
+    const actual = field.multipleLinks ?? field.data?.multipleLinks ?? field.data?.multiple_links ?? null;
 
-    if (type === 'link' && actual !== null) {
+    if ((type === 'link' || type === 'one_way_link') && actual !== null) {
       return {
         passed: actual === expected,
         score: 0,
@@ -1365,8 +1361,8 @@ const ruleHandlers: Record<string, RuleHandler> = {
       score: 0,
       expected: { tableName: params.tableName, fieldName: params.fieldName, multipleLinks: expected },
       actual: { tableName: params.tableName, fieldName: params.fieldName, type, multipleLinks: actual },
-      errorMessage: `关联字段「${params.fieldName}」为${type}类型，'允许多条记录'开关无法从 schema 自动验证，需人工复核`,
-      needsReview: true,
+      errorMessage: `字段「${params.fieldName}」（${type}）未包含关联多选开关配置`,
+      needsReview: false,
     };
   },
 
@@ -1653,8 +1649,24 @@ const ruleHandlers: Record<string, RuleHandler> = {
 
     if (tableRecords.fetchFailed) return recordFetchFailed(params, params.tableName);
 
-    // params: { tableName, count, operator?: 'gte' | 'eq' | 'lte' }
+    // params: { tableName, count?, operator?: 'gte' | 'eq' | 'lte', min?, max? }
     const actualCount = tableRecords.records.length;
+    if (params.count === undefined && (params.min !== undefined || params.max !== undefined)) {
+      const okMin = params.min === undefined || actualCount >= Number(params.min);
+      const okMax = params.max === undefined || actualCount <= Number(params.max);
+      const passed = okMin && okMax;
+      return {
+        passed,
+        score: 0,
+        expected: { tableName: params.tableName, min: params.min, max: params.max },
+        actual: { tableName: params.tableName, recordCount: actualCount },
+        errorMessage: passed
+          ? undefined
+          : `表「${params.tableName}」记录数不在期望范围 [${params.min ?? '-∞'}, ${params.max ?? '+∞'}] 内，实际 ${actualCount}`,
+        needsReview: false,
+      };
+    }
+
     const expectedCount = params.count;
     const operator = params.operator || 'gte';
 
@@ -1676,6 +1688,450 @@ const ruleHandlers: Record<string, RuleHandler> = {
       needsReview: false,
     };
   },
+
+  /**
+   * 验证查找引用 / 统计字段配置（关联字段、目标表、引用字段、统计方式）
+   * params: { tableName, fieldName, linkField?, targetTable?, lookupField?, aggregation? }
+   */
+  check_lookup_config(schema, params) {
+    const sheet = findSheet(schema.detail.sheets, params.tableName);
+    if (!sheet) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, found: false },
+        errorMessage: `表「${params.tableName}」不存在`,
+        needsReview: false,
+      };
+    }
+    const field = findField(sheet, params.fieldName);
+    if (!field) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, fieldName: params.fieldName, found: false },
+        errorMessage: `字段「${params.fieldName}」不存在`,
+        needsReview: false,
+      };
+    }
+    if (canonicalType(field.type) !== 'lookup') {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, fieldName: params.fieldName, type: canonicalType(field.type) },
+        errorMessage: `字段「${params.fieldName}」不是查找引用/统计字段`,
+        needsReview: false,
+      };
+    }
+
+    const d = field.data || {};
+    const linkFieldRef = field.linkField || d.link_field || d.linkField || '';
+    const lookupFieldRef = field.lookupField || d.lookup_field || d.lookupField || '';
+    const actualAgg = String(field.aggregation || d.aggregation || '');
+
+    const linkFieldObj = (sheet.fields || []).find(f => f.id === linkFieldRef || f.name === linkFieldRef);
+    const actualLinkFieldName = linkFieldObj?.name || linkFieldRef;
+    const targetSheetId = linkFieldObj?.linkSheet ?? linkFieldObj?.data?.linkSheet ?? linkFieldObj?.data?.link_sheet ?? field.lookupSheetId ?? d.lookup_sheet_id;
+    const targetSheet = targetSheetId !== undefined ? schema.detail.sheets.find(s => s.id === Number(targetSheetId)) : undefined;
+    const actualTargetTable = targetSheet?.name;
+    const lookupFieldObj = targetSheet?.fields?.find(f => f.id === lookupFieldRef || f.name === lookupFieldRef);
+    const actualLookupFieldName = lookupFieldObj?.name || lookupFieldRef;
+
+    const errors: string[] = [];
+    if (params.linkField && actualLinkFieldName !== params.linkField && linkFieldRef !== params.linkField) {
+      errors.push(`关联字段期望「${params.linkField}」，实际「${actualLinkFieldName || '未配置'}」`);
+    }
+    if (params.targetTable && actualTargetTable !== params.targetTable) {
+      errors.push(`目标表期望「${params.targetTable}」，实际「${actualTargetTable || '未知'}」`);
+    }
+    if (params.lookupField && actualLookupFieldName !== params.lookupField && lookupFieldRef !== params.lookupField) {
+      errors.push(`引用字段期望「${params.lookupField}」，实际「${actualLookupFieldName || '未配置'}」`);
+    }
+    if (params.aggregation) {
+      const normAgg = (a: string) => {
+        const s = a.toLowerCase().trim();
+        if (['count', 'counta', 'countall', 'count_all', 'countvalues'].includes(s)) return 'count';
+        if (['avg', 'average'].includes(s)) return 'avg';
+        return s;
+      };
+      if (normAgg(actualAgg) !== normAgg(String(params.aggregation))) {
+        errors.push(`统计方式期望「${params.aggregation}」，实际「${actualAgg || '无'}」`);
+      }
+    }
+
+    return {
+      passed: errors.length === 0,
+      score: 0,
+      expected: {
+        tableName: params.tableName,
+        fieldName: params.fieldName,
+        linkField: params.linkField,
+        targetTable: params.targetTable,
+        lookupField: params.lookupField,
+        aggregation: params.aggregation,
+      },
+      actual: {
+        linkField: actualLinkFieldName,
+        targetTable: actualTargetTable,
+        lookupField: actualLookupFieldName,
+        aggregation: actualAgg || null,
+      },
+      errorMessage: errors.length ? errors.join('；') : undefined,
+      needsReview: false,
+    };
+  },
+
+  /**
+   * 通用字段属性验证（覆盖所有实测可读的字段属性）
+   * params: { tableName, fieldName, prop, expectedValue, optionValue? }
+   * 支持 prop: maxValue/max, valueType, addressLevel, detailedAddress, multipleContacts,
+   *           noticeNewContact, onlyUploadByCamera, allowAddItemWhileInputting, watchAll, optionColor
+   */
+  check_field_prop(schema, params) {
+    const sheet = findSheet(schema.detail.sheets, params.tableName);
+    if (!sheet) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, found: false },
+        errorMessage: `表「${params.tableName}」不存在`,
+        needsReview: false,
+      };
+    }
+    const field = findField(sheet, params.fieldName);
+    if (!field) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, fieldName: params.fieldName, found: false },
+        errorMessage: `字段「${params.fieldName}」不存在`,
+        needsReview: false,
+      };
+    }
+
+    const d = field.data || {};
+    const prop = String(params.prop || '');
+    let actual: any;
+
+    switch (prop) {
+      case 'maxValue':
+      case 'max':
+        actual = field.maxValue ?? d.max ?? d.max_value;
+        break;
+      case 'valueType':
+      case 'value_type':
+        actual = field.valueType ?? d.value_type ?? d.valueType;
+        break;
+      case 'addressLevel':
+      case 'address_level':
+        actual = field.addressLevel ?? d.address_level ?? d.addressLevel;
+        break;
+      case 'detailedAddress':
+      case 'detailed_address':
+        actual = Boolean(field.detailedAddress ?? d.detailed_address ?? d.detailedAddress ?? false);
+        break;
+      case 'multipleContacts':
+      case 'multiple_contacts':
+        actual = Boolean(field.multipleContacts ?? d.multiple_contacts ?? d.multipleContacts ?? false);
+        break;
+      case 'noticeNewContact':
+      case 'notice_new_contact':
+        actual = Boolean(field.noticeNewContact ?? d.notice_new_contact ?? d.noticeNewContact ?? false);
+        break;
+      case 'onlyUploadByCamera':
+      case 'only_upload_by_camera':
+        actual = Boolean(field.onlyUploadByCamera ?? d.only_upload_by_camera ?? d.onlyUploadByCamera ?? false);
+        break;
+      case 'allowAddItemWhileInputting':
+      case 'allow_add_item_while_inputting':
+        actual = Boolean(field.allowAddItemWhileInputting ?? d.allow_add_item_while_inputting ?? false);
+        break;
+      case 'watchAll':
+      case 'watch_all':
+        actual = Boolean(field.watchAll ?? d.watch_all ?? d.watchAll ?? false);
+        break;
+      case 'optionColor': {
+        const items = field.items || d.items || [];
+        const opt = items.find((it: any) => it.value === params.optionValue);
+        actual = opt?.color ?? null;
+        break;
+      }
+      default:
+        actual = (field as any)[prop] ?? d[prop];
+        break;
+    }
+
+    let passed: boolean;
+    if (prop === 'valueType' || prop === 'value_type') {
+      const a = String(actual || '').toLowerCase();
+      const e = String(params.expectedValue || '').toLowerCase();
+      passed = a === e || a.endsWith('_' + e);
+    } else if (typeof params.expectedValue === 'boolean') {
+      passed = Boolean(actual) === params.expectedValue;
+    } else if (typeof params.expectedValue === 'number') {
+      passed = Number(actual) === params.expectedValue;
+    } else {
+      passed = String(actual ?? '') === String(params.expectedValue ?? '');
+    }
+
+    return {
+      passed,
+      score: 0,
+      expected: { tableName: params.tableName, fieldName: params.fieldName, prop, expectedValue: params.expectedValue },
+      actual: { tableName: params.tableName, fieldName: params.fieldName, prop, actualValue: actual ?? null },
+      errorMessage: passed
+        ? undefined
+        : `字段「${params.fieldName}」属性 ${prop} 不匹配：期望 ${JSON.stringify(params.expectedValue)}，实际 ${JSON.stringify(actual ?? null)}`,
+      needsReview: false,
+    };
+  },
+
+  /**
+   * 验证表的主字段
+   * params: { tableName, fieldName }
+   */
+  check_primary_field(schema, params) {
+    const sheet = findSheet(schema.detail.sheets, params.tableName);
+    if (!sheet) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, found: false },
+        errorMessage: `表「${params.tableName}」不存在`,
+        needsReview: false,
+      };
+    }
+    const primary = (sheet.fields || []).find(f => f.id === sheet.primaryFieldId);
+    const actualName = primary?.name ?? sheet.primaryFieldId ?? null;
+    const passed = !!primary && (primary.name === params.fieldName || primary.id === params.fieldName);
+    return {
+      passed,
+      score: 0,
+      expected: { tableName: params.tableName, primaryField: params.fieldName },
+      actual: { tableName: params.tableName, primaryField: actualName },
+      errorMessage: passed ? undefined : `表「${params.tableName}」主字段期望「${params.fieldName}」，实际「${actualName || '未知'}」`,
+      needsReview: false,
+    };
+  },
+
+  /**
+   * 验证仪表盘是否存在（实测 WPS Schema 将仪表盘返回为 sheet_type === 'xlDbDashBoardSheet'）
+   * params: { dashboardName? }
+   */
+  check_dashboard_exists(schema, params) {
+    const dashboards = schema.detail.sheets.filter(s => s.sheetType === 'xlDbDashBoardSheet');
+    const target = params.dashboardName
+      ? dashboards.find(d => d.name === params.dashboardName || d.name.includes(params.dashboardName))
+      : dashboards[0];
+    return {
+      passed: !!target,
+      score: 0,
+      expected: { dashboardName: params.dashboardName || '(任意仪表盘)' },
+      actual: { dashboards: dashboards.map(d => d.name) },
+      errorMessage: target
+        ? undefined
+        : (params.dashboardName ? `未找到仪表盘「${params.dashboardName}」` : '未找到任何仪表盘'),
+      needsReview: false,
+    };
+  },
+
+  /**
+   * 验证视图筛选/排序后的实际记录结果（依赖预取的 viewRecords）
+   * params: { tableName, viewName, expectedCount?, minCount?, maxCount?, matchAll?: [{ fieldName, operator?, value }], requireCompleteMatch?, viewRecords?, viewRecordsFetchFailed? }
+   */
+  check_view_records(schema, params, records) {
+    const sheet = findSheet(schema.detail.sheets, params.tableName);
+    if (!sheet) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, found: false },
+        errorMessage: `表「${params.tableName}」不存在`,
+        needsReview: false,
+      };
+    }
+    const targetView = (sheet.views || []).find(v => v.name === params.viewName);
+    if (!targetView) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, viewName: params.viewName, found: false },
+        errorMessage: `视图「${params.viewName}」不存在`,
+        needsReview: false,
+      };
+    }
+    if (params.viewRecordsFetchFailed) {
+      return recordFetchFailed(params, `${params.tableName}:${params.viewName}`);
+    }
+    const viewRecords = params.viewRecords as { id: string; fields: Record<string, any> }[] | undefined;
+    if (!viewRecords) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, viewName: params.viewName, recordData: '未获取到视图记录数据' },
+        errorMessage: `无法获取视图「${params.viewName}」的记录数据`,
+        needsReview: false,
+      };
+    }
+
+    const matchCondition = (rec: { fields: Record<string, any> }, cond: { fieldName: string; operator?: string; value: any }) => {
+      const raw = rec.fields?.[cond.fieldName];
+      const op = String(cond.operator || 'equals').toLowerCase();
+      if (op === 'gt' || op === 'greater') return Number(raw) > Number(cond.value);
+      if (op === 'gte' || op === 'greater_or_equal') return Number(raw) >= Number(cond.value);
+      if (op === 'lt' || op === 'less') return Number(raw) < Number(cond.value);
+      if (op === 'lte' || op === 'less_or_equal') return Number(raw) <= Number(cond.value);
+      if (op === 'contains') return String(raw ?? '').includes(String(cond.value));
+      if (op === 'not_equals' || op === 'notequals') return String(raw ?? '') !== String(cond.value);
+      return String(raw ?? '') === String(cond.value);
+    };
+
+    const errors: string[] = [];
+    const actualCount = viewRecords.length;
+    if (params.expectedCount !== undefined && actualCount !== Number(params.expectedCount)) {
+      errors.push(`视图记录数期望 ${params.expectedCount}，实际 ${actualCount}`);
+    }
+    if (params.minCount !== undefined && actualCount < Number(params.minCount)) {
+      errors.push(`视图记录数期望 >= ${params.minCount}，实际 ${actualCount}`);
+    }
+    if (params.maxCount !== undefined && actualCount > Number(params.maxCount)) {
+      errors.push(`视图记录数期望 <= ${params.maxCount}，实际 ${actualCount}`);
+    }
+
+    const conditions: { fieldName: string; operator?: string; value: any }[] = params.matchAll || [];
+    if (conditions.length > 0) {
+      const invalidCount = viewRecords.filter(r => !conditions.every(c => matchCondition(r, c))).length;
+      if (invalidCount > 0) {
+        errors.push(`视图中有 ${invalidCount} 条记录不满足筛选条件`);
+      }
+      const fullRecords = records?.[params.tableName]?.records;
+      if (fullRecords && params.requireCompleteMatch !== false) {
+        const expectedFromFull = fullRecords.filter(r => conditions.every(c => matchCondition(r, c))).length;
+        if (actualCount !== expectedFromFull) {
+          errors.push(`全表共有 ${expectedFromFull} 条满足条件的记录，视图实际返回 ${actualCount} 条`);
+        }
+      }
+    }
+
+    return {
+      passed: errors.length === 0,
+      score: 0,
+      expected: {
+        tableName: params.tableName,
+        viewName: params.viewName,
+        expectedCount: params.expectedCount,
+        minCount: params.minCount,
+        maxCount: params.maxCount,
+        matchAll: conditions.length ? conditions : undefined,
+      },
+      actual: { tableName: params.tableName, viewName: params.viewName, viewRecordCount: actualCount },
+      errorMessage: errors.length ? errors.join('；') : undefined,
+      needsReview: false,
+    };
+  },
+
+  /**
+   * 验证表单字段属性（显示标题、填写说明/描述、是否必填）
+   * params: { tableName, formName?, fieldName, title?, description?, required?, formFields? }
+   */
+  check_form_field_props(schema, params) {
+    const sheet = findSheet(schema.detail.sheets, params.tableName);
+    if (!sheet) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, found: false },
+        errorMessage: `表「${params.tableName}」不存在`,
+        needsReview: false,
+      };
+    }
+    const formViews = (sheet.views || []).filter(v => v.type === 'Form');
+    const targetForm = params.formName
+      ? formViews.find(v => v.name === params.formName)
+      : formViews[0];
+    if (!targetForm) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, formName: params.formName },
+        errorMessage: `未找到表单「${params.formName || '(任意)'}」`,
+        needsReview: false,
+      };
+    }
+    const formFields = params.formFields as { field_id: string; title: string; description: string; required: boolean }[] | undefined;
+    if (!formFields) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, formName: targetForm.name },
+        errorMessage: '表单字段数据需通过额外API获取',
+        needsReview: true,
+      };
+    }
+
+    // 优先通过原字段名反查 field_id（学生修改表单标题后 title 已不同于原字段名）
+    const sheetField = findField(sheet, params.fieldName);
+    const targetField = formFields.find(
+      f =>
+        (sheetField && f.field_id === sheetField.id) ||
+        f.title === params.fieldName ||
+        f.field_id === params.fieldName,
+    );
+    if (!targetField) {
+      return {
+        passed: false,
+        score: 0,
+        expected: params,
+        actual: { tableName: params.tableName, formName: targetForm.name, fieldName: params.fieldName },
+        errorMessage: `表单中未找到字段「${params.fieldName}」`,
+        needsReview: false,
+      };
+    }
+
+    const errors: string[] = [];
+    if (params.title !== undefined && String(targetField.title || '') !== String(params.title)) {
+      errors.push(`表单标题期望「${params.title}」，实际「${targetField.title || ''}」`);
+    }
+    if (params.description !== undefined && !String(targetField.description || '').includes(String(params.description))) {
+      errors.push(`表单说明期望包含「${params.description}」，实际「${targetField.description || ''}」`);
+    }
+    if (params.required !== undefined && Boolean(targetField.required) !== Boolean(params.required)) {
+      errors.push(`表单必填期望 ${params.required}，实际 ${Boolean(targetField.required)}`);
+    }
+
+    return {
+      passed: errors.length === 0,
+      score: 0,
+      expected: {
+        tableName: params.tableName,
+        formName: targetForm.name,
+        fieldName: params.fieldName,
+        title: params.title,
+        description: params.description,
+        required: params.required,
+      },
+      actual: {
+        fieldId: targetField.field_id,
+        title: targetField.title,
+        description: targetField.description,
+        required: targetField.required,
+      },
+      errorMessage: errors.length ? errors.join('；') : undefined,
+      needsReview: false,
+    };
+  },
 };
 
 // ============================================================
@@ -1686,6 +2142,30 @@ const ruleHandlers: Record<string, RuleHandler> = {
 /** 引擎支持的全部规则 action（出题/组卷侧判定"这题能不能自动判"） */
 export function getSupportedActions(): string[] {
   return Object.keys(ruleHandlers);
+}
+
+/**
+ * 虽已注册但实测无法全自动判分的规则（保存新题/编辑旧题时拦截）：
+ * - check_form_settings：Schema 不含表单布局设置，永远转人工
+ * - check_field_required：2026-12-17 实测 WPS 数据表字段层无必填开关（仅表单支持，应改用 check_form_field_required）
+ */
+export const NON_AUTO_GRADABLE_ACTIONS: ReadonlySet<string> = new Set([
+  'check_form_settings',
+  'check_field_required',
+]);
+
+/**
+ * 找出题目规则中所有无法全自动判分的 action（未知规则 ∪ 实测不可自动判规则）。
+ * 供题库保存拦截与抽题候选过滤使用。
+ */
+export function nonAutoGradableActions(rules: unknown): string[] {
+  if (!Array.isArray(rules)) return [];
+  const supported = new Set(Object.keys(ruleHandlers));
+  return [...new Set(
+    rules
+      .map(r => String((r as any)?.action ?? ''))
+      .filter(a => a && (!supported.has(a) || NON_AUTO_GRADABLE_ACTIONS.has(a))),
+  )];
 }
 
 /**
@@ -1784,6 +2264,12 @@ export function getActionLabel(action: string): string {
     check_record_value: '验证记录值',
     check_record_value_exact: '验证记录值精确匹配',
     check_record_count: '验证记录数',
+    check_lookup_config: '验证查找引用与统计配置',
+    check_field_prop: '验证字段属性',
+    check_primary_field: '验证主字段',
+    check_dashboard_exists: '验证仪表盘存在',
+    check_view_records: '验证视图筛选结果记录',
+    check_form_field_props: '验证表单字段标题与说明',
   };
   return labels[action] || action;
 }

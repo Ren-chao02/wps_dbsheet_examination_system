@@ -174,7 +174,7 @@ export async function gradePracticeRecord(
   );
   const recordActions = new Set([
     'check_record_exists', 'check_record_value',
-    'check_record_count', 'check_record_value_exact',
+    'check_record_count', 'check_record_value_exact', 'check_view_records',
   ]);
   const tablesNeedingRecords = new Set<string>();
   for (const rule of allRules) {
@@ -208,8 +208,38 @@ export async function gradePracticeRecord(
     }
   }
 
+  // 5b. 预取视图记录类规则数据（check_view_records）
+  const viewRecordsCache = new Map<string, { records: any[]; fetchFailed?: boolean }>();
+  for (const rule of allRules) {
+    if (rule.action === 'check_view_records' && rule.params.tableName && rule.params.viewName) {
+      const sheet = schema.detail.sheets.find(s => s.name === rule.params.tableName);
+      const targetView = sheet?.views?.find(v => v.name === rule.params.viewName);
+      if (sheet && targetView) {
+        const cacheKey = `${rule.params.tableName}:${targetView.id}`;
+        if (!viewRecordsCache.has(cacheKey)) {
+          try {
+            const res = await adapter.getRecords(sheet.id, { viewId: targetView.id });
+            viewRecordsCache.set(cacheKey, { records: res.detail.records });
+          } catch (err: any) {
+            logger.warn(
+              { tableName: rule.params.tableName, viewName: rule.params.viewName, err: err?.message || String(err) },
+              '[practice-grading] 视图记录数据读取失败',
+            );
+            viewRecordsCache.set(cacheKey, { records: [], fetchFailed: true });
+          }
+        }
+        const cached = viewRecordsCache.get(cacheKey)!;
+        if (cached.fetchFailed) {
+          rule.params.viewRecordsFetchFailed = true;
+        } else {
+          rule.params.viewRecords = cached.records;
+        }
+      }
+    }
+  }
+
   // 6. 预取表单字段类规则数据（与 gradeSubmission 同逻辑）
-  const formFieldActions = new Set(['check_form_fields', 'check_form_field_required']);
+  const formFieldActions = new Set(['check_form_fields', 'check_form_field_required', 'check_form_field_props']);
   const formFieldsData = new Map<string, any[]>();
   for (const rule of allRules) {
     if (formFieldActions.has(rule.action) && rule.params.tableName) {

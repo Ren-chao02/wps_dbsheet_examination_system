@@ -382,25 +382,22 @@ describe('AnswerReverser', () => {
   });
 
   // ============================================================
-  // needsReview 能力（无 template）
+  // needsReview / manual 能力（无 template）
   // ============================================================
-  describe('needsReview 能力', () => {
-    it('view.filter 有 Match 但无 template → 0 条建议', async () => {
+  describe('needsReview / manual 能力', () => {
+    it('form.default_value needsReview 且无 template → 0 条建议', async () => {
       const output = await reverser.reverse({
-        capabilities: ['view.filter'],
+        capabilities: ['form.default_value'],
         fileId: 'file-1',
         accessToken: 'token-1',
       });
 
-      // view.filter 的 ruleTemplate 为 null，不会生成建议
       expect(output.suggestions).toEqual([]);
-      // 但有匹配项（3 个视图），故无"未找到匹配项"note
-      expect(output.notes.some(n => n.includes('未找到匹配项'))).toBe(false);
     });
 
-    it('view.hide_fields manual 能力 → 0 条建议', async () => {
+    it('form.layout manual 能力 → 0 条建议', async () => {
       const output = await reverser.reverse({
-        capabilities: ['view.hide_fields'],
+        capabilities: ['form.layout'],
         fileId: 'file-1',
         accessToken: 'token-1',
       });

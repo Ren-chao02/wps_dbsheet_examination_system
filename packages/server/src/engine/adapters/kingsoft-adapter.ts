@@ -155,6 +155,10 @@ export interface TableInfo {
   id: number;
   name: string;
   primaryFieldId: string;
+  /** WPS 表类型：xlEtDataBaseSheet（数据表） / xlDbDashBoardSheet（仪表盘） */
+  sheetType?: string;
+  /** 表级记录数（实测表级返回真实条数，视图级 records_count 恒为 0） */
+  recordsCount?: number;
   fields: FieldInfo[];
   views: ViewInfo[];
 }
@@ -228,6 +232,8 @@ export class KingsoftAdapter {
       id: sheet.id,
       name: sheet.name,
       primaryFieldId: sheet.primaryFieldId || sheet.primary_field_id || '',
+      sheetType: sheet.sheet_type || sheet.sheetType || undefined,
+      recordsCount: sheet.records_count ?? sheet.recordsCount ?? undefined,
       fields: (sheet.fields || []).map((f: any) => {
         const d = f.data || {};  // v7 字段特有属性嵌套在 data 中
         return {
@@ -244,57 +250,57 @@ export class KingsoftAdapter {
           items: f.items || d.items || undefined,
           allowAddItemWhileInputting: f.allowAddItemWhileInputting ?? d.allow_add_item_while_inputting ?? undefined,
 
-          // 关联 (Link)
-          linkSheet: f.linkSheet || d.link_sheet || undefined,
-          linkView: f.linkView || d.link_view || undefined,
-          isAuto: f.isAuto ?? d.is_auto ?? undefined,
-          multipleLinks: f.multipleLinks ?? d.multiple_links ?? undefined,
+          // 关联 (Link / OneWayLink)：实测 OneWayLink 在 data 中用驼峰 linkSheet / multipleLinks
+          linkSheet: f.linkSheet ?? d.linkSheet ?? d.link_sheet ?? undefined,
+          linkView: f.linkView ?? d.linkView ?? d.link_view ?? undefined,
+          isAuto: f.isAuto ?? d.isAuto ?? d.is_auto ?? undefined,
+          multipleLinks: f.multipleLinks ?? d.multipleLinks ?? d.multiple_links ?? undefined,
           linkFilter: f.linkFilter || d.filter || undefined,
 
           // 引用 (Lookup)
-          linkField: f.linkField || d.link_field || undefined,
-          lookupField: f.lookupField || d.lookup_field || undefined,
+          linkField: f.linkField || d.link_field || d.linkField || undefined,
+          lookupField: f.lookupField || d.lookup_field || d.lookupField || undefined,
           aggregation: f.aggregation || d.aggregation || undefined,
-          baseType: f.baseType || d.base_type || undefined,
-          lookupSheetId: f.lookupSheetId || d.lookup_sheet_id || undefined,
+          baseType: f.baseType || d.base_type || d.baseType || undefined,
+          lookupSheetId: f.lookupSheetId || d.lookup_sheet_id || d.lookupSheetId || undefined,
 
           // 格式控制 (Date/Time/Number/Currency/Percent/Formula/AutoNumber/CreatedTime/LastModifiedTime)
-          numberFormat: f.numberFormat || d.number_format || undefined,
+          numberFormat: f.numberFormat || d.number_format || d.numberFormat || undefined,
 
           // 公式 (Formula)
           formula: f.formula || d.formula || undefined,
-          valueType: f.valueType || d.value_type || undefined,
+          valueType: f.valueType || d.value_type || d.valueType || undefined,
 
-          // 等级 (Rating)
-          maxValue: f.maxValue ?? d.max_value ?? undefined,
+          // 等级 (Rating)：实测 v7 在 data 中返回 d.max（非 d.max_value）
+          maxValue: f.maxValue ?? d.max ?? d.max_value ?? undefined,
 
           // 唯一性 (MultiLineText / ID / Phone)
-          uniqueValue: f.uniqueValue ?? d.unique_value ?? undefined,
+          uniqueValue: f.uniqueValue ?? d.unique_value ?? d.uniqueValue ?? undefined,
 
           // 默认值 (Date / Contact)
-          defaultValueType: f.defaultValueType || d.default_value_type || undefined,
-          defaultValue: f.defaultValue || d.default_value || undefined,
+          defaultValueType: f.defaultValueType || d.default_value_type || d.defaultValueType || undefined,
+          defaultValue: f.defaultValue || d.default_value || d.defaultValue || undefined,
 
           // 超链接 (Url)
-          displayText: f.displayText || d.display_text || undefined,
+          displayText: f.displayText || d.display_text || d.displayText || undefined,
 
           // 联系人 (Contact)
-          multipleContacts: f.multipleContacts ?? d.multiple_contacts ?? undefined,
-          noticeNewContact: f.noticeNewContact ?? d.notice_new_contact ?? undefined,
+          multipleContacts: f.multipleContacts ?? d.multiple_contacts ?? d.multipleContacts ?? undefined,
+          noticeNewContact: f.noticeNewContact ?? d.notice_new_contact ?? d.noticeNewContact ?? undefined,
 
           // 附件 (Attachment)
-          onlyUploadByCamera: f.onlyUploadByCamera ?? d.only_upload_by_camera ?? undefined,
+          onlyUploadByCamera: f.onlyUploadByCamera ?? d.only_upload_by_camera ?? d.onlyUploadByCamera ?? undefined,
 
           // 地址 (Address)
-          addressLevel: f.addressLevel ?? d.address_level ?? undefined,
-          detailedAddress: f.detailedAddress ?? d.detailed_address ?? undefined,
-          presetAddress: f.presetAddress || d.preset_address || undefined,
+          addressLevel: f.addressLevel ?? d.address_level ?? d.addressLevel ?? undefined,
+          detailedAddress: f.detailedAddress ?? d.detailed_address ?? d.detailedAddress ?? undefined,
+          presetAddress: f.presetAddress || d.preset_address || d.presetAddress || undefined,
 
           // 最后修改者/时间 (LastModifiedBy / LastModifiedTime)
-          watchAll: f.watchAll ?? d.watch_all ?? undefined,
-          watchedField: f.watchedField || d.watched_field || undefined,
+          watchAll: f.watchAll ?? d.watch_all ?? d.watchAll ?? undefined,
+          watchedField: f.watchedField || d.watched_field || d.watchedField || undefined,
 
-          // 保留原始 data 对象（兆底）
+          // 保留原始 data 对象（兜底）
           data: Object.keys(d).length > 0 ? d : undefined,
         };
       }),
@@ -451,10 +457,10 @@ export class KingsoftAdapter {
     };
   }
 
-  /** 获取指定表的所有记录 */
+  /** 获取指定表的所有记录（可选传 viewId 读取视图筛选/排序后的记录） */
   async getRecordsByTableName(
     tableName: string,
-    options?: { pageSize?: number }
+    options?: { pageSize?: number; viewId?: string }
   ): Promise<{ records: RecordInfo[]; fieldsSchema: { id: string; name: string; type: string }[] }> {
     const tables = await this.getTables();
     const table = tables.find(t => t.name === tableName);

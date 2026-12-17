@@ -25,7 +25,7 @@ import { createHash } from 'crypto';
 import { prisma } from '../config/prisma';
 import type { Prisma } from '@prisma/client';
 import { questionPoolWhereForPaper } from './data-scope';
-import { unsupportedRuleActions } from '../engine/rule-engine';
+import { nonAutoGradableActions } from '../engine/rule-engine';
 
 export interface SlotRule {
   /** 要求命中的能力点（知识点）：候选题必须**全部覆盖**这些能力点 */
@@ -255,8 +255,8 @@ export async function listSlotCandidates(params: {
   return rows.filter(c => {
     if ((c.score ?? 0) !== slotScore) return false;
     if (usedQuestionIds?.has(c.id)) return false;
-    // 引擎判不了的题不进任何一档：放宽的是结构与难度，不是"能不能自动判分"
-    if (unsupportedRuleActions(c.answerRules).length > 0) return false;
+    // 引擎判不了或需人工复核的题不进任何一档：放宽的是结构与难度，不是"能不能自动判分"
+    if (nonAutoGradableActions(c.answerRules).length > 0) return false;
     if (level === 'strict' && wanted) return schemaRefsSignature(c.schemaRefs) === wanted;
     return true;
   });
@@ -354,10 +354,10 @@ export async function previewSlotCandidates(
     orderBy: { id: 'asc' },
   });
 
-  // 规则引擎判不了的题不算候选（与 pickQuestionForSlot 同一判断 unsupportedRuleActions）。
+  // 规则引擎判不了或需人工复核的题不算候选（与 pickQuestionForSlot 同一判断 nonAutoGradableActions）。
   // 预览的候选数必须与真实能抽到的数一致，否则教师看到"有 3 道候选"、开考却一道都抽不出来；
   // 后续所有统计（scoped/byScore/homogeneous/signatures/difficultyCounts）都基于过滤后的 rows。
-  const rows = fetched.filter(r => unsupportedRuleActions(r.answerRules).length === 0);
+  const rows = fetched.filter(r => nonAutoGradableActions(r.answerRules).length === 0);
 
   const scoped = rule.difficulty ? rows.filter(r => r.difficulty === rule.difficulty) : rows;
   const byScore = scoped.filter(r => (r.score ?? 0) === slotScore);

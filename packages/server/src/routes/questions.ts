@@ -8,8 +8,8 @@ import { answerReverser } from '../engine/answer-reverser';
 import { derivePrerequisites } from '../engine/prerequisite-deriver';
 // 类型 import：推导接口只把规则原样喂给纯函数推导器，不触碰 rule-engine 的任何处理器（判分逻辑零改动）
 import type { AnswerRule } from '../engine/rule-engine';
-// 支持面判定（纯函数，只读 ruleHandlers 的 key）：列表页标出"引擎不认识的规则"用
-import { unsupportedRuleActions } from '../engine/rule-engine';
+// 支持面判定（纯函数，只读 ruleHandlers + 不可自动判黑名单）：列表页标出与保存时拦截用
+import { nonAutoGradableActions } from '../engine/rule-engine';
 import { wpsConfigService } from '../services/wps-config-service';
 import { scopeCtxOf, questionWhere, assertQuestionRead, denyAccess } from '../services/data-scope';
 
@@ -109,6 +109,29 @@ function validateObjectiveAnswer(type: string | undefined, answer: { options: { 
     return type === 'true_false' ? '判断题只能有一个正确选项' : '单选题只能有一个正确选项';
   }
   return null;
+}
+
+/**
+ * 实操题判分规则校验（从源头杜绝人工批改题入库）。
+ * 拦截所有未知 action 以及实测无法全自动判分的规则（check_form_settings / check_field_required）。
+ */
+function validatePracticalRules(type: string | undefined, rules: { action: string }[] | undefined): string | null {
+  if (type && OBJECTIVE_TYPES.includes(type as any)) return null; // 客观题不走规则引擎
+  if (!Array.isArray(rules) || rules.length === 0) return null;
+  const blocked = nonAutoGradableActions(rules);
+  if (blocked.length === 0) return null;
+  const hints: string[] = [];
+  if (blocked.includes('check_field_required')) {
+    hints.push('check_field_required（WPS 数据表字段层无必填开关，请改用表单必填 check_form_field_required）');
+  }
+  if (blocked.includes('check_form_settings')) {
+    hints.push('check_form_settings（接口不返回表单布局设置，无法自动判分）');
+  }
+  const others = blocked.filter(a => a !== 'check_field_required' && a !== 'check_form_settings');
+  if (others.length > 0) {
+    hints.push(`未知或不支持的规则：${others.join('、')}`);
+  }
+  return `包含无法自动阅卷的判分规则：${hints.join('；')}`;
 }
 
 // GET /api/questions - 支持高级筛选（9个维度）
@@ -229,7 +252,7 @@ questionRouter.get('/', async (req: Request, res: Response) => {
 
     // 哪些规则引擎不认 —— 这类题永远走 needsReview，不该出现在组卷候选池里。
     // 现算而不入库：规则实现变化时，标记自动跟着变，不会留下过期状态。
-    const data = questions.map(q => ({ ...q, unsupportedActions: unsupportedRuleActions(q.answerRules) }));
+    const data = questions.map(q => ({ ...q, unsupportedActions: nonAutoGradableActions(q.answerRules) }));
 
     res.json({ data, total, page: Number(page), pageSize: Number(pageSize) });
   } catch (error) {
@@ -296,6 +319,10 @@ questionRouter.post('/', authorize('teacher', 'admin'), async (req: Request, res
     const objectiveError = validateObjectiveAnswer(data.type, data.objectiveAnswer as any);
     if (objectiveError) {
       return res.status(400).json({ message: objectiveError });
+    }
+    const rulesError = validatePracticalRules(data.type, data.answerRules);
+    if (rulesError) {
+      return res.status(400).json({ message: rulesError });
     }
 
     // ✅ 自动填充元数据；题型不传时默认实操综合题（兼容旧客户端）
@@ -366,6 +393,10 @@ questionRouter.put('/:id', authorize('teacher', 'admin'), async (req: Request, r
     const objectiveError = validateObjectiveAnswer(nextType, (data.objectiveAnswer ?? existingQuestion.objectiveAnswer) as any);
     if (objectiveError) {
       return res.status(400).json({ message: objectiveError });
+    }
+    const rulesError = validatePracticalRules(nextType, data.answerRules);
+    if (rulesError) {
+      return res.status(400).json({ message: rulesError });
     }
 
     // 规则/答案发生变化 → 版本号自增。

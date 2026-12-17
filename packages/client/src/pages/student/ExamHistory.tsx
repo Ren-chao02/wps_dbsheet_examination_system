@@ -24,10 +24,32 @@ interface HistoryItem {
   };
 }
 
+// 时间胶囊样式：浅灰圆角底 + MM-DD HH:mm（24 小时制，不显示秒）
 function formatTime(v: string | null): string {
   if (!v) return '—';
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function TimePill({ value }: { value: string | null }) {
+  if (!value) return <span>—</span>;
+  return (
+    <span
+      style={{
+        background: '#f5f5f5',
+        borderRadius: 999,
+        padding: '3px 12px',
+        fontSize: 13,
+        color: 'rgba(0, 0, 0, 0.88)',
+        fontVariantNumeric: 'tabular-nums',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {formatTime(value)}
+    </span>
+  );
 }
 
 export function ExamHistory() {
@@ -57,15 +79,15 @@ export function ExamHistory() {
       title: '提交时间',
       dataIndex: 'submittedAt',
       key: 'submittedAt',
-      width: 180,
-      render: formatTime,
+      width: 150,
+      render: (v: string | null) => <TimePill value={v} />,
     },
     {
       title: '评分时间',
       dataIndex: 'gradedAt',
       key: 'gradedAt',
-      width: 180,
-      render: formatTime,
+      width: 150,
+      render: (v: string | null) => <TimePill value={v} />,
     },
     {
       title: '得分',

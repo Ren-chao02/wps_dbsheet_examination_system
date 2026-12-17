@@ -17,32 +17,34 @@ capabilityRouter.use(authorize('teacher', 'admin'));
 // 合法域集合，用于 :domain 参数校验
 const VALID_DOMAINS = new Set<string>(ALL_DOMAINS);
 
+// WPS v7 多维表格接口不支持的视图能力点（仅支持 Grid/Kanban/Gallery/Form/Gantt/Query）
+const UNSUPPORTED_WPS_CAPABILITY_IDS = new Set<string>(['view.calendar', 'view.tree']);
+
+/** 过滤出实测支持全自动阅卷的能力点（?includeAll=true 时可查看全集） */
+function filterCapabilities(list: typeof CAPABILITY_GRAPH, includeAll: boolean) {
+  if (includeAll) return list;
+  return list.filter(c => c.scorable === 'auto' && !UNSUPPORTED_WPS_CAPABILITY_IDS.has(c.id));
+}
+
 /**
  * GET /api/capabilities
- * 返回完整能力图谱（66 项，6 域）
- *
- * 响应：
- * {
- *   data: {
- *     domains: [{ id, label, count }],
- *     capabilities: Capability[]
- *   },
- *   total: 66
- * }
+ * 默认只返回支持全自动阅卷的能力图谱（过滤掉 manual/needsReview 及 WPS v7 不支持的知识点）
  */
-capabilityRouter.get('/', (_req: Request, res: Response) => {
+capabilityRouter.get('/', (req: Request, res: Response) => {
+  const includeAll = req.query.includeAll === 'true';
+  const capabilities = filterCapabilities(CAPABILITY_GRAPH, includeAll);
   const domains = ALL_DOMAINS.map(id => ({
     id,
     label: DOMAIN_LABELS[id],
-    count: capabilitiesByDomain(id).length,
-  }));
+    count: capabilities.filter(c => c.domain === id).length,
+  })).filter(d => d.count > 0);
 
   res.json({
     data: {
       domains,
-      capabilities: CAPABILITY_GRAPH,
+      capabilities,
     },
-    total: CAPABILITY_GRAPH.length,
+    total: capabilities.length,
   });
 });
 
@@ -63,7 +65,8 @@ capabilityRouter.get('/:domain', (req: Request, res: Response) => {
     });
   }
 
-  const capabilities = capabilitiesByDomain(domain);
+  const includeAll = req.query.includeAll === 'true';
+  const capabilities = filterCapabilities(capabilitiesByDomain(domain), includeAll);
   res.json({
     data: {
       domain,

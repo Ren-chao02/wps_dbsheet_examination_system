@@ -259,13 +259,12 @@ describe('视图类规则 —— 用真实抓到的接口结构做回归', () =>
     expect(r.passed).toBe(false);
   });
 
-  it('筛选：接口不返回筛选数据 → 转人工复核，绝不判学生 0 分', () => {
+  it('筛选：视图未配置任何筛选条件 → 直接判不通过（2026-12-17 实测 v7 已返回 filter）', () => {
     const r = run(realSchema(), 'check_view_filter', {
       tableName: '员工信息表', viewName: '表格视图', criteria: [{ field: '入职日期' }],
     });
     expect(r.passed).toBe(false);
-    expect(r.needsReview).toBe(true);
-    expect(r.errorMessage).toContain('人工复核');
+    expect(r.needsReview).toBe(false);
   });
 
   it('筛选：视图本身不存在 → 仍按「学生没建视图」判不通过，不需要复核', () => {
@@ -276,20 +275,197 @@ describe('视图类规则 —— 用真实抓到的接口结构做回归', () =>
     expect(r.needsReview).toBe(false);
   });
 
-  it('筛选：接口若将来开始返回筛选数据，自动判定应当自动恢复', () => {
-    // 这条是给未来留的后路：转人工是权宜之计，不该把自动判定的能力永久关掉。
-    // 模拟 WPS 补上 filter 之后的行为。
-    const futureSchema = schemaOf([
-      S('员工信息表', [F('入职日期')], [{
-        ...REAL_VIEW,
-        filter: { conjunction: 'and', conditions: [{ field: '入职日期', operator: 'isNotEmpty' }] },
+  it('筛选：认得 2026-12-17 真实 v7 响应结构（conditions + criteria.op + values[{type,value}]）', () => {
+    const v7FilterSchema = schemaOf([
+      S('任务', [F('状态', { type: 'SingleSelect' }), F('数量', { type: 'Number' })], [{
+        id: 'G',
+        name: '多条件',
+        type: 'Grid',
+        filter: {
+          mode: 'And',
+          conditions: [
+            { field: '状态', criteria: { op: 'Equals', values: [{ type: 'Text', value: '完成' }] } },
+            { field: '数量', criteria: { op: 'Greater', values: [{ type: 'Num', value: '10' }] } },
+          ],
+        },
       }]),
     ]);
-    const r = run(futureSchema, 'check_view_filter', {
-      tableName: '员工信息表', viewName: '表格视图', criteria: [{ field: '入职日期' }],
+    const ok = run(v7FilterSchema, 'check_view_filter', {
+      tableName: '任务',
+      viewName: '多条件',
+      criteria: [
+        { field: '状态', operator: 'Equals', values: ['完成'] },
+        { field: '数量', operator: 'Greater', values: ['10'] },
+      ],
     });
-    expect(r.needsReview).toBe(false); // 不再需要人工
-    expect(r.passed).toBe(true);       // 而且真的判出来了
+    expect(ok.needsReview).toBe(false);
+    expect(ok.passed).toBe(true);
+
+    const wrong = run(v7FilterSchema, 'check_view_filter', {
+      tableName: '任务',
+      viewName: '多条件',
+      criteria: [{ field: '状态', operator: 'Equals', values: ['待办'] }],
+    });
+    expect(wrong.needsReview).toBe(false);
+    expect(wrong.passed).toBe(false);
+  });
+});
+
+// ============================================================
+describe('2026-12-17 实测修复与新增 6 条全自动规则', () => {
+  // 真实结构取自 clVCfCeSz3zW 探测结果
+  const probedSchema = (): SchemaResponse => ({
+    result: 0,
+    detail: {
+      sheets: [
+        {
+          id: 4,
+          name: '部门',
+          primaryFieldId: 'D',
+          sheetType: 'xlEtDataBaseSheet',
+          recordsCount: 2,
+          fields: [
+            { id: 'D', name: '部门名称', type: 'MultiLineText' },
+            { id: 'g', name: '任务', type: 'OneWayLink', linkSheet: 5, multipleLinks: false, data: { linkSheet: 5, multipleLinks: false } },
+            { id: 'k', name: '任务数', type: 'Lookup', linkField: 'g', lookupField: 'E', aggregation: 'Counta', baseType: 'Number', data: { link_field: 'g', lookup_field: 'E', aggregation: 'Counta' } },
+            { id: 'l', name: '金额合计', type: 'Lookup', linkField: 'g', lookupField: 'I', aggregation: 'Sum', baseType: 'Number', data: { link_field: 'g', lookup_field: 'I', aggregation: 'Sum' } },
+          ],
+          views: [{ id: 'D', name: '默认视图', type: 'Grid' }],
+        },
+        {
+          id: 5,
+          name: '任务',
+          primaryFieldId: 'E',
+          sheetType: 'xlEtDataBaseSheet',
+          recordsCount: 4,
+          fields: [
+            { id: 'E', name: '名称', type: 'MultiLineText' },
+            { id: 'I', name: '金额', type: 'Currency', numberFormat: '¥#,##0.00' },
+            { id: 'K', name: '截止日期', type: 'Date', defaultValueType: 'RecordCreateTime', data: { default_value: '', default_value_type: 'RecordCreateTime' } },
+            { id: 'N', name: '评分', type: 'Rating', maxValue: 3, data: { max: 3 } },
+            { id: 'S', name: '状态', type: 'SingleSelect', items: [{ value: '完成', color: 4278243408 }], data: { items: [{ value: '完成', color: 4278243408 }] } },
+            { id: 'U', name: '地址', type: 'Address', addressLevel: 3, detailedAddress: true, data: { address_level: 3, detailed_address: true } },
+            { id: 'X', name: '负责人', type: 'Contact', multipleContacts: true, noticeNewContact: true, data: { multiple_contacts: true } },
+            { id: 'Y', name: '附件', type: 'Attachment', onlyUploadByCamera: true, data: { only_upload_by_camera: true } },
+            { id: 'f', name: '所属部门', type: 'OneWayLink', data: { linkSheet: 4, multipleLinks: true } },
+            { id: 'h', name: '总价', type: 'Formula', formula: '=[金额]*[数量]', valueType: 'Fvt_Number', data: { formula: '=[金额]*[数量]', value_type: 'Fvt_Number' } },
+          ],
+          views: [
+            { id: 'F', name: '已完成', type: 'Grid' },
+            { id: 'P', name: '登记表单', type: 'Form' },
+          ],
+        },
+        {
+          id: 6,
+          name: '任务统计看板',
+          primaryFieldId: '',
+          sheetType: 'xlDbDashBoardSheet',
+          recordsCount: 0,
+          fields: [],
+          views: [],
+        },
+      ],
+    },
+  });
+
+  it('OneWayLink 驼峰 linkSheet / multipleLinks 自动判分（不再误判或转人工）', () => {
+    const rTarget = run(probedSchema(), 'check_field_link_target', { tableName: '任务', fieldName: '所属部门', targetTable: '部门' });
+    expect(rTarget.passed).toBe(true);
+    expect(rTarget.needsReview).toBe(false);
+
+    const rMulti = run(probedSchema(), 'check_field_link_multiple', { tableName: '任务', fieldName: '所属部门', multiple: true });
+    expect(rMulti.passed).toBe(true);
+    expect(rMulti.needsReview).toBe(false);
+
+    const rLinked = run(probedSchema(), 'check_linked_record', { tableName: '任务', targetTable: '部门' });
+    expect(rLinked.passed).toBe(true);
+  });
+
+  it('check_field_default：日期设为记录创建日（default_value="" + default_value_type="RecordCreateTime"）通过', () => {
+    const r = run(probedSchema(), 'check_field_default', { tableName: '任务', fieldName: '截止日期', defaultValueType: 'RecordCreateTime' });
+    expect(r.passed).toBe(true);
+    expect(r.needsReview).toBe(false);
+  });
+
+  it('check_lookup_config：校验引用字段、目标表与统计方式（计数 / 求和）', () => {
+    const okSum = run(probedSchema(), 'check_lookup_config', {
+      tableName: '部门', fieldName: '金额合计', linkField: '任务', targetTable: '任务', lookupField: '金额', aggregation: 'sum',
+    });
+    expect(okSum.passed).toBe(true);
+
+    const okCount = run(probedSchema(), 'check_lookup_config', {
+      tableName: '部门', fieldName: '任务数', aggregation: 'count',
+    });
+    expect(okCount.passed).toBe(true);
+
+    const wrongAgg = run(probedSchema(), 'check_lookup_config', {
+      tableName: '部门', fieldName: '金额合计', aggregation: 'count',
+    });
+    expect(wrongAgg.passed).toBe(false);
+  });
+
+  it('check_field_prop：校验评分上限、地址层级、联系人多人、仅拍照上传、公式返回类型与选项禁止新增', () => {
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '评分', prop: 'maxValue', expectedValue: 3 }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '评分', prop: 'maxValue', expectedValue: 5 }).passed).toBe(false);
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '地址', prop: 'addressLevel', expectedValue: 3 }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '地址', prop: 'detailedAddress', expectedValue: true }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '负责人', prop: 'multipleContacts', expectedValue: true }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '附件', prop: 'onlyUploadByCamera', expectedValue: true }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '状态', prop: 'allowAddItemWhileInputting', expectedValue: false }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_field_prop', { tableName: '任务', fieldName: '总价', prop: 'valueType', expectedValue: 'number' }).passed).toBe(true);
+  });
+
+  it('check_primary_field 与 check_dashboard_exists', () => {
+    expect(run(probedSchema(), 'check_primary_field', { tableName: '任务', fieldName: '名称' }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_primary_field', { tableName: '任务', fieldName: '金额' }).passed).toBe(false);
+    expect(run(probedSchema(), 'check_dashboard_exists', { dashboardName: '任务统计看板' }).passed).toBe(true);
+    expect(run(probedSchema(), 'check_dashboard_exists', { dashboardName: '不存在的看板' }).passed).toBe(false);
+  });
+
+  it('check_view_records：按视图筛选结果校验条数、条件匹配及完整性防作弊', () => {
+    const fullRecords = {
+      任务: {
+        records: [
+          { id: '1', fields: { 名称: 'A', 状态: '完成', 数量: 15 } },
+          { id: '2', fields: { 名称: 'B', 状态: '完成', 数量: 5 } },
+          { id: '3', fields: { 名称: 'C', 状态: '进行中', 数量: 20 } },
+        ],
+      },
+    };
+    const ok = run(probedSchema(), 'check_view_records', {
+      tableName: '任务',
+      viewName: '已完成',
+      expectedCount: 2,
+      matchAll: [{ fieldName: '状态', operator: 'equals', value: '完成' }],
+      viewRecords: fullRecords.任务.records.slice(0, 2),
+    }, fullRecords);
+    expect(ok.passed).toBe(true);
+    expect(ok.needsReview).toBe(false);
+
+    // 漏筛了一条（全表 2 条满足，视图只返回 1 条）→ 拒绝
+    const incomplete = run(probedSchema(), 'check_view_records', {
+      tableName: '任务',
+      viewName: '已完成',
+      matchAll: [{ fieldName: '状态', operator: 'equals', value: '完成' }],
+      viewRecords: fullRecords.任务.records.slice(0, 1),
+    }, fullRecords);
+    expect(incomplete.passed).toBe(false);
+  });
+
+  it('check_form_field_props：按原字段名反查 field_id 并校验表单标题、描述和必填', () => {
+    const formFields = [
+      { field_id: 'E', title: '任务名称', description: '请填写任务全称', required: true },
+    ];
+    const ok = run(probedSchema(), 'check_form_field_props', {
+      tableName: '任务', formName: '登记表单', fieldName: '名称', title: '任务名称', description: '任务全称', required: true, formFields,
+    });
+    expect(ok.passed).toBe(true);
+    expect(ok.needsReview).toBe(false);
+
+    const wrongTitle = run(probedSchema(), 'check_form_field_props', {
+      tableName: '任务', formName: '登记表单', fieldName: '名称', title: '别的标题', formFields,
+    });
+    expect(wrongTitle.passed).toBe(false);
   });
 });
 

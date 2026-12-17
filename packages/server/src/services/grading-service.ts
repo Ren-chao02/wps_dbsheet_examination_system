@@ -223,7 +223,7 @@ export async function gradeSubmission(submissionId: string, accessToken?: string
   const allRules = details.flatMap(
     d => (d.question.answerRules as unknown as AnswerRule[]) || []
   );
-  const recordActions = new Set(['check_record_exists', 'check_record_value', 'check_record_count', 'check_record_value_exact']);
+  const recordActions = new Set(['check_record_exists', 'check_record_value', 'check_record_count', 'check_record_value_exact', 'check_view_records']);
   const tablesNeedingRecords = new Set<string>();
   for (const rule of allRules) {
     if (recordActions.has(rule.action) && rule.params.tableName) {
@@ -257,8 +257,40 @@ export async function gradeSubmission(submissionId: string, accessToken?: string
     }
   }
 
+  // 检查是否有视图记录规则（check_view_records），若有则按 viewId 预获取筛选后的记录
+  const viewRecordsCache = new Map<string, { records: any[]; fetchFailed?: boolean }>();
+  if (adapter) {
+    for (const rule of allRules) {
+      if (rule.action === 'check_view_records' && rule.params.tableName && rule.params.viewName) {
+        const sheet = schema.detail.sheets.find(s => s.name === rule.params.tableName);
+        const targetView = sheet?.views?.find(v => v.name === rule.params.viewName);
+        if (sheet && targetView) {
+          const cacheKey = `${rule.params.tableName}:${targetView.id}`;
+          if (!viewRecordsCache.has(cacheKey)) {
+            try {
+              const res = await adapter.getRecords(sheet.id, { viewId: targetView.id });
+              viewRecordsCache.set(cacheKey, { records: res.detail.records });
+            } catch (err: any) {
+              logger.warn(
+                { tableName: rule.params.tableName, viewName: rule.params.viewName, submissionId: submission.id, err: err?.message || String(err) },
+                '视图记录数据读取失败，该题转人工复核',
+              );
+              viewRecordsCache.set(cacheKey, { records: [], fetchFailed: true });
+            }
+          }
+          const cached = viewRecordsCache.get(cacheKey)!;
+          if (cached.fetchFailed) {
+            rule.params.viewRecordsFetchFailed = true;
+          } else {
+            rule.params.viewRecords = cached.records;
+          }
+        }
+      }
+    }
+  }
+
   // 检查是否有表单字段规则，若有则预获取表单字段数据
-  const formFieldActions = new Set(['check_form_fields', 'check_form_field_required']);
+  const formFieldActions = new Set(['check_form_fields', 'check_form_field_required', 'check_form_field_props']);
   const formFieldsData = new Map<string, any[]>();
   for (const rule of allRules) {
     if (formFieldActions.has(rule.action) && rule.params.tableName) {
@@ -426,22 +458,24 @@ export async function gradeSubmission(submissionId: string, accessToken?: string
     }
 
     if (!hasNeedsReview) {
+      // graderComment 语义是「教师评语」，只允许教师阅卷时写入；
+      // 自动判分的系统状态由 status/gradedAt 表达，不再往评语里塞
+      // "自动判分完成" 之类的机器文案（学生端会把它当教师评语展示）
       await tx.studentSubmission.update({
         where: { id: submissionId },
         data: {
           status: 'graded',
           totalScore,
           gradedAt: new Date(),
-          graderComment: '自动判分完成',
         },
       });
     } else {
       // 有待复核项，保持 grading 状态等待教师复核
+      // （评语不写机器文案；复核进度教师端/状态本身已可见）
       await tx.studentSubmission.update({
         where: { id: submissionId },
         data: {
           status: 'grading',
-          graderComment: `自动判分完成，有 ${totalNeedsReview} 条规则需人工复核`,
         },
       });
     }

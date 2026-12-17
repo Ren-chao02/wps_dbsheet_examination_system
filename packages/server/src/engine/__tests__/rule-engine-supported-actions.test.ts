@@ -9,7 +9,7 @@
  * 处理器时让测试过期，进而逼人去改测试而不是相信引擎。
  */
 import { describe, it, expect } from 'vitest';
-import { getSupportedActions, unsupportedRuleActions } from '../rule-engine';
+import { getSupportedActions, unsupportedRuleActions, nonAutoGradableActions } from '../rule-engine';
 
 const rule = (action: string) => ({ id: 'r1', action, params: {}, score: 10 });
 
@@ -52,5 +52,33 @@ describe('unsupportedRuleActions', () => {
 
   it('缺 action / action 为空串的畸形规则不算未知（另有校验负责拦畸形数据）', () => {
     expect(unsupportedRuleActions([{}, { id: 'r2', params: {} }, { action: '' }])).toEqual([]);
+  });
+});
+
+describe('nonAutoGradableActions', () => {
+  it('拦截未知规则与实测不可自动判规则（check_form_settings / check_field_required）', () => {
+    expect(
+      nonAutoGradableActions([
+        rule('check_table_exists'),
+        rule('check_form_settings'),
+        rule('check_field_required'),
+        rule('verify_dashboard_chart'),
+      ]),
+    ).toEqual(['check_form_settings', 'check_field_required', 'verify_dashboard_chart']);
+  });
+
+  it('实测可全自动判分的规则（含新增 6 条）全部放行', () => {
+    expect(
+      nonAutoGradableActions([
+        rule('check_view_filter'),
+        rule('check_view_records'),
+        rule('check_lookup_config'),
+        rule('check_field_prop'),
+        rule('check_primary_field'),
+        rule('check_dashboard_exists'),
+        rule('check_form_field_props'),
+        rule('check_field_link_multiple'),
+      ]),
+    ).toEqual([]);
   });
 });

@@ -22,33 +22,39 @@ export type CapabilityDomain =
   | 'forms'        // 表单
   | 'records';     // 记录操作
 
-/** 规则 action 类型 — 与 rule-engine 的 26 种 handler 1:1 对齐 */
+/** 规则 action 类型 — 与 rule-engine 中实测可全自动判分的 handler 对齐 */
 export type RuleAction =
-  // 表级（4）
+  // 表级（5）
   | 'check_table_exists'
   | 'check_table_name'
   | 'check_table_count'
   | 'check_table_fields'
-  // 字段级（8）
+  | 'check_primary_field'
+  // 字段级（11）
   | 'check_field'
   | 'check_field_count'
-  | 'check_field_required'
   | 'check_field_options'
   | 'check_field_format'
   | 'check_field_unique'
+  | 'check_field_default'
   | 'check_field_link_target'
+  | 'check_field_link_multiple'
   | 'check_field_formula'
-  // 视图级（5）
+  | 'check_lookup_config'
+  | 'check_field_prop'
+  // 视图级（7）
   | 'check_view_exists'
   | 'check_view_type'
   | 'check_view_filter'
   | 'check_view_sort'
   | 'check_view_group'
+  | 'check_view_field_hidden'
+  | 'check_view_records'
   // 表单级（4）
   | 'check_form_exists'
   | 'check_form_fields'
   | 'check_form_field_required'
-  | 'check_form_settings'
+  | 'check_form_field_props'
   // 记录级（5）
   | 'check_record_exists'
   | 'check_record_value'
@@ -57,20 +63,21 @@ export type RuleAction =
   | 'check_linked_record';
 
 /**
- * 所有合法的 rule action（RuleAction 的运行时镜像）。
- * 与 rule-engine 的 ruleHandlers key 集合 1:1 对齐，
+ * 所有合法的自动判分 rule action（RuleAction 的运行时镜像）。
  * 供数据完整性测试与运行时校验使用。
  */
 export const VALID_RULE_ACTIONS: RuleAction[] = [
-  // 表级（4）
-  'check_table_exists', 'check_table_name', 'check_table_count', 'check_table_fields',
-  // 字段级（8）
-  'check_field', 'check_field_count', 'check_field_required', 'check_field_options',
-  'check_field_format', 'check_field_unique', 'check_field_link_target', 'check_field_formula',
-  // 视图级（5）
+  // 表级（5）
+  'check_table_exists', 'check_table_name', 'check_table_count', 'check_table_fields', 'check_primary_field',
+  // 字段级（11）
+  'check_field', 'check_field_count', 'check_field_options', 'check_field_format', 'check_field_unique',
+  'check_field_default', 'check_field_link_target', 'check_field_link_multiple', 'check_field_formula',
+  'check_lookup_config', 'check_field_prop',
+  // 视图级（7）
   'check_view_exists', 'check_view_type', 'check_view_filter', 'check_view_sort', 'check_view_group',
+  'check_view_field_hidden', 'check_view_records',
   // 表单级（4）
-  'check_form_exists', 'check_form_fields', 'check_form_field_required', 'check_form_settings',
+  'check_form_exists', 'check_form_fields', 'check_form_field_required', 'check_form_field_props',
   // 记录级（5）
   'check_record_exists', 'check_record_value', 'check_record_value_exact', 'check_record_count',
   'check_linked_record',

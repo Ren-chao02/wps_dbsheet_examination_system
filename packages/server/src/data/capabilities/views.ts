@@ -246,18 +246,24 @@ export const viewsCapabilities: Capability[] = [
     name: '视图筛选',
     description: '为视图设置筛选条件',
     wpsConcept: 'View.filter',
-    scorable: 'needsReview',
-    ruleActions: ['check_view_filter'],
+    scorable: 'auto',
+    ruleActions: ['check_view_filter', 'check_view_records'],
     defaultDifficulty: 'hard',
     prerequisites: ['view.create'],
-    apiSupport: { schema: false, limitations: 'Schema 不含视图筛选条件详情，标记 needsReview' },
-    promptHints: '视图筛选考察筛选条件配置。Schema 不返回筛选条件详情，必须人工复核。',
+    apiSupport: { schema: true },
+    promptHints: '视图筛选可通过 Schema 的 view.filter（check_view_filter）或带 view_id 的筛选结果（check_view_records）全自动判分。',
     examPatterns: [
       {
         title: '设置视图筛选条件',
         description: '为视图设置正确的筛选条件',
         suggestedScore: 10,
-        ruleTemplate: null, // 筛选条件需人工复核
+        ruleTemplate: {
+          action: 'check_view_filter',
+          paramResolvers: [
+            { param: 'tableName', from: 'sheetName' },
+            { param: 'viewName', from: 'viewName' },
+          ],
+        },
       },
     ],
   },
@@ -267,18 +273,24 @@ export const viewsCapabilities: Capability[] = [
     name: '视图排序',
     description: '为视图设置排序规则',
     wpsConcept: 'View.sort',
-    scorable: 'needsReview',
+    scorable: 'auto',
     ruleActions: ['check_view_sort'],
     defaultDifficulty: 'medium',
     prerequisites: ['view.create'],
-    apiSupport: { schema: false, limitations: 'Schema 不含视图排序详情，标记 needsReview' },
-    promptHints: '视图排序考察排序字段和方向。Schema 不返回排序详情，必须人工复核。',
+    apiSupport: { schema: true },
+    promptHints: '视图排序考察排序字段和方向。Schema 返回 view.sort.conditions，可通过 check_view_sort 自动判分。',
     examPatterns: [
       {
         title: '设置视图排序',
         description: '为视图设置正确的排序规则',
         suggestedScore: 8,
-        ruleTemplate: null, // 排序详情需人工复核
+        ruleTemplate: {
+          action: 'check_view_sort',
+          paramResolvers: [
+            { param: 'tableName', from: 'sheetName' },
+            { param: 'viewName', from: 'viewName' },
+          ],
+        },
       },
     ],
   },
@@ -288,18 +300,24 @@ export const viewsCapabilities: Capability[] = [
     name: '视图分组',
     description: '为视图设置分组',
     wpsConcept: 'View.group',
-    scorable: 'needsReview',
+    scorable: 'auto',
     ruleActions: ['check_view_group'],
     defaultDifficulty: 'medium',
     prerequisites: ['view.create'],
-    apiSupport: { schema: false, limitations: 'Schema 不含视图分组详情，标记 needsReview' },
-    promptHints: '视图分组考察分组字段配置。Schema 不返回分组详情，必须人工复核。',
+    apiSupport: { schema: true },
+    promptHints: '视图分组考察分组字段配置。Schema 返回 view.group.conditions，可通过 check_view_group 自动判分。',
     examPatterns: [
       {
         title: '设置视图分组',
         description: '为视图设置正确的分组',
         suggestedScore: 8,
-        ruleTemplate: null, // 分组详情需人工复核
+        ruleTemplate: {
+          action: 'check_view_group',
+          paramResolvers: [
+            { param: 'tableName', from: 'sheetName' },
+            { param: 'viewName', from: 'viewName' },
+          ],
+        },
       },
     ],
   },
@@ -307,20 +325,26 @@ export const viewsCapabilities: Capability[] = [
     id: 'view.hide_fields',
     domain: 'views',
     name: '隐藏字段',
-    description: '在视图中隐藏指定字段',
+    description: '在视图或看板卡片中隐藏/显示指定字段',
     wpsConcept: 'View.hiddenFields',
-    scorable: 'manual',
-    ruleActions: [],
+    scorable: 'auto',
+    ruleActions: ['check_view_field_hidden'],
     defaultDifficulty: 'easy',
     prerequisites: ['view.create'],
-    apiSupport: { schema: false, limitations: 'Schema 不含视图字段显隐配置，无法自动判分' },
-    promptHints: '隐藏字段考察视图中字段的显隐配置。Schema 不含此信息，只能人工判分。',
+    apiSupport: { schema: true },
+    promptHints: '隐藏字段（含看板卡片字段显示）在 Schema 中通过 view.fields_attribute 返回，可通过 check_view_field_hidden 自动判分。',
     examPatterns: [
       {
         title: '在视图中隐藏指定字段',
         description: '在视图中隐藏题目指定的字段',
         suggestedScore: 5,
-        ruleTemplate: null, // 无对应 handler，纯人工判分
+        ruleTemplate: {
+          action: 'check_view_field_hidden',
+          paramResolvers: [
+            { param: 'tableName', from: 'sheetName' },
+            { param: 'viewName', from: 'viewName' },
+          ],
+        },
       },
     ],
   },

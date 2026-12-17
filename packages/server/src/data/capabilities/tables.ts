@@ -126,18 +126,24 @@ export const tablesCapabilities: Capability[] = [
     name: '设置主字段',
     description: '设置表的主字段（第一列）',
     wpsConcept: 'Sheet.primaryFieldId',
-    scorable: 'needsReview',
-    ruleActions: ['check_field'],
+    scorable: 'auto',
+    ruleActions: ['check_primary_field'],
     defaultDifficulty: 'medium',
     prerequisites: ['table.create'],
-    apiSupport: { schema: true, limitations: 'Schema 返回 primaryFieldId 但主字段语义判分需人工复核' },
-    promptHints: '主字段是表的第一列，通常用于显示记录标题。Schema 返回 primaryFieldId。',
+    apiSupport: { schema: true },
+    promptHints: '主字段是表的第一列，Schema 返回 primaryFieldId，可通过 check_primary_field 自动验证。',
     examPatterns: [
       {
         title: '设置正确的主字段',
         description: '将指定字段设置为主字段',
         suggestedScore: 5,
-        ruleTemplate: null, // 需人工复核主字段设置
+        ruleTemplate: {
+          action: 'check_primary_field',
+          paramResolvers: [
+            { param: 'tableName', from: 'sheetName' },
+            { param: 'fieldName', from: 'fieldName' },
+          ],
+        },
       },
     ],
   },

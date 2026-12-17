@@ -169,22 +169,22 @@ describe('SkeletonGenerator', () => {
 
     it('含 needsReview 能力时追加警告', () => {
       const skeleton = gen.generate({
-        capabilityIds: ['table.create', 'table.primary_field'],
+        capabilityIds: ['table.create', 'record.sort'],
       });
-      // table.primary_field scorable = needsReview
+      // record.sort scorable = needsReview
       const reviewWarning = skeleton.warnings.find(w => w.includes('人工复核'));
       expect(reviewWarning).toBeTruthy();
-      expect(reviewWarning).toContain('设置主字段');
+      expect(reviewWarning).toContain('记录排序');
     });
 
     it('含 manual 能力时追加警告', () => {
       const skeleton = gen.generate({
-        capabilityIds: ['table.create', 'view.hide_fields'],
+        capabilityIds: ['table.create', 'form.layout'],
       });
-      // view.hide_fields scorable = manual
+      // form.layout scorable = manual
       const manualWarning = skeleton.warnings.find(w => w.includes('人工判分'));
       expect(manualWarning).toBeTruthy();
-      expect(manualWarning).toContain('隐藏字段');
+      expect(manualWarning).toContain('表单布局设置');
     });
   });
 
