@@ -1,5 +1,5 @@
 import { Alert, Checkbox, Radio } from 'antd';
-import type { CSSProperties } from 'react';
+import { useRef, type CSSProperties, type KeyboardEvent } from 'react';
 import type { ObjectiveAnswerValue, ObjectiveOption, StudentExamQuestion } from '../../types';
 
 /**
@@ -45,17 +45,33 @@ export function restoreObjectiveAnswers(
   return restored;
 }
 
+export interface ObjectiveAnswerChangeMeta {
+  /** 单选/判断由键盘方向键触发变更时为 true（页面层据此抑制自动跳题，避免浏览途中误切题） */
+  viaArrowKey?: boolean;
+}
+
 interface ObjectiveAnswerProps {
   question: StudentExamQuestion;
   value: ObjectiveAnswerValue;
   disabled?: boolean;
-  onChange: (value: ObjectiveAnswerValue) => void;
+  onChange: (value: ObjectiveAnswerValue, meta?: ObjectiveAnswerChangeMeta) => void;
 }
+
+const ARROW_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
 export function ObjectiveAnswer({ question, value, disabled, onChange }: ObjectiveAnswerProps) {
   const options: ObjectiveOption[] = question.options ?? [];
   // 选项字号与题干描述一致，保证读题节奏不跳
   const optionLabelStyle: CSSProperties = { fontSize: 15 };
+  const viaArrowKeyRef = useRef(false);
+
+  const handleRadioKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
+    viaArrowKeyRef.current = ARROW_KEYS.has(e.key);
+  };
+
+  const handleRadioPointerDownCapture = () => {
+    viaArrowKeyRef.current = false;
+  };
 
   if (question.type === 'multiple_choice') {
     return (
@@ -88,14 +104,24 @@ export function ObjectiveAnswer({ question, value, disabled, onChange }: Objecti
   // 回退为未选状态，避免 antd「value 不在 options」的异常回显
   const radioValue = typeof value === 'string' && options.some((o) => o.key === value) ? value : undefined;
   return (
-    <Radio.Group value={radioValue} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {options.map((opt) => (
-          <Radio key={opt.key} value={opt.key}>
-            <span style={optionLabelStyle}>{opt.key}. {opt.text}</span>
-          </Radio>
-        ))}
-      </div>
-    </Radio.Group>
+    <div onKeyDownCapture={handleRadioKeyDownCapture} onPointerDownCapture={handleRadioPointerDownCapture}>
+      <Radio.Group
+        value={radioValue}
+        disabled={disabled}
+        onChange={(e) => {
+          const viaArrowKey = viaArrowKeyRef.current;
+          viaArrowKeyRef.current = false;
+          onChange(e.target.value, viaArrowKey ? { viaArrowKey: true } : undefined);
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {options.map((opt) => (
+            <Radio key={opt.key} value={opt.key}>
+              <span style={optionLabelStyle}>{opt.key}. {opt.text}</span>
+            </Radio>
+          ))}
+        </div>
+      </Radio.Group>
+    </div>
   );
 }

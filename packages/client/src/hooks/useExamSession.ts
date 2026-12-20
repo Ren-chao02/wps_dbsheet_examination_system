@@ -144,9 +144,10 @@ export function useExamSession({ examId, onNavigateToResult }: UseExamSessionOpt
       if (submittedRef.current) return;
       // 自动交卷重试已耗尽：停止自动重试（手动「交卷」仍可继续尝试）
       if (auto && autoSubmitExhaustedRef.current) return;
-      // 自动交卷由倒计时每秒触发，失败必须节流，否则会每秒打一次接口并弹一次错误提示
+      // 自动交卷由倒计时每秒触发，失败必须节流，否则会每秒打一次接口并弹一次错误提示；
+      // 仅在 auto 模式记录时间戳，避免手动交卷失败后误节流到点自动交卷
       if (auto && Date.now() - lastAutoAttemptAtRef.current < AUTO_SUBMIT_RETRY_MS) return;
-      lastAutoAttemptAtRef.current = Date.now();
+      if (auto) lastAutoAttemptAtRef.current = Date.now();
       submittedRef.current = true;
       setSubmitting(true);
       try {
@@ -166,7 +167,7 @@ export function useExamSession({ examId, onNavigateToResult }: UseExamSessionOpt
           message.success('提交成功！');
         }
         exitFullscreen();
-        onNavigateToResult(examId!);
+        onNavigateToResultRef.current(examId!);
       } catch (err: any) {
         const errMessage: string = err.response?.data?.message || '';
         // 服务端 400「已提交，无法重复提交」表示答卷其实已交上（手点交卷、到点自动交卷、
@@ -176,7 +177,7 @@ export function useExamSession({ examId, onNavigateToResult }: UseExamSessionOpt
         if (err.response?.status === 400 && errMessage.includes('已提交')) {
           message.info('答卷已提交，正在前往成绩页');
           exitFullscreen();
-          onNavigateToResult(examId!);
+          onNavigateToResultRef.current(examId!);
           return;
         }
         if (auto) {
@@ -205,7 +206,7 @@ export function useExamSession({ examId, onNavigateToResult }: UseExamSessionOpt
         setSubmitting(false);
       }
     },
-    [examId, user, onNavigateToResult],
+    [examId, user],
   );
 
   const handleSubmit = useCallback(() => {

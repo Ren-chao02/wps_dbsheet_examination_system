@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Button, Card, Typography, Tag, message, Spin, Alert, Progress, Space, Modal, Tooltip } from 'antd';
+import { Button, Card, Typography, Tag, message, Spin, Alert, Progress, Space, Modal, Tooltip, Switch } from 'antd';
 import {
   CheckOutlined,
   ClockCircleOutlined,
@@ -17,6 +17,7 @@ import type { ObjectiveAnswerValue, StudentExamQuestion } from '../../types';
 import { FullscreenGuard } from '../../components/exam/FullscreenGuard';
 import {
   ObjectiveAnswer,
+  type ObjectiveAnswerChangeMeta,
   hasObjectiveAnswer,
   isObjectiveQuestion,
   restoreObjectiveAnswers,
@@ -26,6 +27,15 @@ import { useExamSession } from '../../hooks/useExamSession';
 import { computeExamDeadline, serverNow, syncServerTime } from '../../utils/exam-time';
 import { groupByQuestionType, questionNeedsTable, toChineseIndex } from '../../utils/questionLabels';
 import { buildRequirementHint } from '../../utils/question-refs-hint';
+import {
+  type AutoAdvanceScheduler,
+  canAutoAdvanceQuestionType,
+  createAutoAdvanceScheduler,
+  readAutoAdvancePreference,
+  resolveAutoAdvanceTarget,
+  shouldAutoAdvance,
+  writeAutoAdvancePreference,
+} from '../../utils/exam-auto-advance';
 import './wps-exam-doing.css';
 
 const { Text, Paragraph, Title } = Typography;
@@ -38,7 +48,13 @@ const difficultyLabels: Record<string, { label: string; color: string }> = {
 
 export function WpsExamDoingPage() {
   const { id } = useParams<{ id: string }>();
+  // 按 exam id 重新挂载内容组件：彻底杜绝跨场次切换时旧答卷答案、dirty 队列、截止时间与提交状态串扰
+  return <WpsExamDoingContent key={id ?? 'missing'} id={id} />;
+}
+
+function WpsExamDoingContent({ id }: { id?: string }) {
   const navigate = useNavigate();
+  const autoAdvanceSwitchId = useId();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   // 加载失败进入错误态（Alert + 重新加载 + 联系监考老师），而不是白屏卡死
@@ -49,9 +65,11 @@ export function WpsExamDoingPage() {
   const [submitAllowedAt, setSubmitAllowedAt] = useState<number | null>(null);
   // 底部帮助位弹窗：'tips' 作答提示 / 'troubleshoot' 遇到问题
   const [helpModal, setHelpModal] = useState<'tips' | 'troubleshoot' | null>(null);
+  // 交卷前正在 flush 客观题答案时的防重入状态（防止连续点击叠多个确认弹窗或在保存期间触发自动跳题）
+  const [flushingSubmit, setFlushingSubmit] = useState(false);
   // 倒计时用服务端时间（serverNow）：机房电脑 CMOS 漂移会导致本机 Date.now()
   // 与服务端 deadline 错位 —— 钟快 10 分钟的学生会被提前自动交卷。见 utils/exam-time。
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => serverNow());
 
   const {
     tabSwitchCount,
@@ -91,7 +109,7 @@ export function WpsExamDoingPage() {
   // ── 客观题作答与自动保存 ────────────────────────────────────────────
   // 客观题在页面内直接作答，必须随时落库：机房断电、浏览器崩溃、误刷新都不该丢答案
   // （与 server 端 PUT /my-exams/:id/answers 的「自动保存、可反复调用」口径一致）。
-  const questions: StudentExamQuestion[] = data?.questions || [];
+  const questions: StudentExamQuestion[] = useMemo(() => data?.questions ?? [], [data?.questions]);
   const hasObjectiveQuestions = questions.some((q) => isObjectiveQuestion(q.type));
   // 答题卡按题型分组（顺序 = 题型在卷面中首次出现的顺序）；题号仍是全卷连续序号
   const questionGroups = useMemo(() => groupByQuestionType(questions), [questions]);
@@ -100,6 +118,51 @@ export function WpsExamDoingPage() {
     questions.forEach((q, i) => map.set(q.id, i));
     return map;
   }, [questions]);
+
+  // 单选/判断题选完自动跳转下一题（默认开启，考生可在作答区随时开关）
+  const [autoAdvance, setAutoAdvance] = useState<boolean>(() => readAutoAdvancePreference());
+  const autoAdvanceRef = useRef(autoAdvance);
+  const currentStepRef = useRef(currentStep);
+  const submittingRef = useRef(submitting);
+  const flushingSubmitRef = useRef(flushingSubmit);
+  const questionsRef = useRef(questions);
+  const deadlineRef = useRef(deadline);
+  const loadSeqRef = useRef(0);
+  // 懒初始化定时器调度器，避免 1Hz 倒计时重渲染重复分配闭包
+  const autoAdvanceSchedulerRef = useRef<AutoAdvanceScheduler | null>(null);
+  const getAutoAdvanceScheduler = useCallback(() => {
+    if (!autoAdvanceSchedulerRef.current) {
+      autoAdvanceSchedulerRef.current = createAutoAdvanceScheduler();
+    }
+    return autoAdvanceSchedulerRef.current;
+  }, []);
+  const questionScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    autoAdvanceRef.current = autoAdvance;
+    currentStepRef.current = currentStep;
+    submittingRef.current = submitting;
+    flushingSubmitRef.current = flushingSubmit;
+    questionsRef.current = questions;
+    deadlineRef.current = deadline;
+  }, [autoAdvance, currentStep, submitting, flushingSubmit, questions, deadline]);
+
+  const handleAutoAdvanceToggle = useCallback((checked: boolean) => {
+    autoAdvanceRef.current = checked;
+    setAutoAdvance(checked);
+    writeAutoAdvancePreference(checked);
+    if (!checked) getAutoAdvanceScheduler().cancel();
+  }, [getAutoAdvanceScheduler]);
+
+  const handleFullscreenExitSafe = useCallback(() => {
+    getAutoAdvanceScheduler().cancel();
+    handleFullscreenExit();
+  }, [getAutoAdvanceScheduler, handleFullscreenExit]);
+
+  const openHelpModal = useCallback((kind: 'tips' | 'troubleshoot') => {
+    getAutoAdvanceScheduler().cancel();
+    setHelpModal(kind);
+  }, [getAutoAdvanceScheduler]);
 
   // answers：各题最新作答。state 驱动 UI 回显；ref 供 debounce/卸载等时机读最新值，
   // 避免回调闭包里拿到过期值。
@@ -133,7 +196,10 @@ export function WpsExamDoingPage() {
       dirtyIds.forEach((qid) => {
         if (Object.is(answersRef.current[qid] ?? null, sent.get(qid))) dirtyRef.current.delete(qid);
       });
-      setSaveStatus({ state: 'saved', savedAt: res.data?.savedAt ?? new Date().toISOString() });
+      // 仅当全部待保存项均已落库时才展示「已保存」，避免飞行期间新改动未落库却误报已保存
+      if (dirtyRef.current.size === 0) {
+        setSaveStatus({ state: 'saved', savedAt: res.data?.savedAt ?? new Date().toISOString() });
+      }
     } catch (err: any) {
       // 失败不清 dirty：作答仍留在页面与待保存队列里，横幅 + 重试按钮可再次保存，不会静默丢失
       setSaveStatus({ state: 'error', error: err.response?.data?.message || '网络异常，请稍后重试' });
@@ -184,9 +250,32 @@ export function WpsExamDoingPage() {
     [id, runFlush],
   );
 
-  /** 学生改选客观题：更新本地作答 → 800ms debounce 后自动保存 */
+  /**
+   * 切题：取消待触发的自动下一题并重置题区滚动位置。
+   * 手动切题立即 flush；自动跳题传 deferSave=true，沿用 800ms debounce 批量合并连续作答，
+   * 避免每选一题立刻打 PUT 且在下一题顶部闪烁「保存中…」（离开页面/切后台/交卷仍有 flush 兜底）。
+   */
+  const switchToStep = useCallback(
+    (next: number, opts?: { deferSave?: boolean }) => {
+      getAutoAdvanceScheduler().cancel();
+      const total = questionsRef.current.length;
+      if (total === 0 || next < 0 || next >= total) return;
+      if (next === currentStepRef.current) return;
+      if (!opts?.deferSave) {
+        void flushSave();
+      }
+      currentStepRef.current = next;
+      setCurrentStep(next);
+      if (questionScrollRef.current) {
+        questionScrollRef.current.scrollTop = 0;
+      }
+    },
+    [flushSave, getAutoAdvanceScheduler],
+  );
+
+  /** 学生改选客观题：更新本地作答 → 800ms debounce 后自动保存；单选/判断按开关延迟跳转下一题 */
   const handleObjectiveChange = useCallback(
-    (questionId: string) => (value: ObjectiveAnswerValue) => {
+    (questionId: string, questionType: string, value: ObjectiveAnswerValue, meta?: ObjectiveAnswerChangeMeta) => {
       // 多选清空（取消选择）按服务端契约归一成 null；单选/判断/多选正常值原样保存
       const normalized: ObjectiveAnswerValue = Array.isArray(value) && value.length === 0 ? null : value;
       answersRef.current = { ...answersRef.current, [questionId]: normalized };
@@ -196,51 +285,92 @@ export function WpsExamDoingPage() {
       debounceTimerRef.current = window.setTimeout(() => {
         void flushSave();
       }, 800);
+
+      const fromStep = currentStepRef.current;
+      const isExpired = deadlineRef.current !== null && serverNow() >= deadlineRef.current;
+      const scheduler = getAutoAdvanceScheduler();
+      if (
+        shouldAutoAdvance({
+          enabled: autoAdvanceRef.current,
+          questionType,
+          value: normalized,
+          currentStep: fromStep,
+          totalQuestions: questionsRef.current.length,
+          submitting: submittingRef.current || flushingSubmitRef.current,
+          viaArrowKey: meta?.viaArrowKey,
+          expired: isExpired,
+        })
+      ) {
+        scheduler.schedule(() => {
+          const target = resolveAutoAdvanceTarget({
+            enabled: autoAdvanceRef.current,
+            submitting: submittingRef.current || flushingSubmitRef.current,
+            expired: deadlineRef.current !== null && serverNow() >= deadlineRef.current,
+            fromStep,
+            originQuestionId: questionId,
+            currentStep: currentStepRef.current,
+            questionIds: questionsRef.current.map((q) => q.id),
+          });
+          if (target !== null) {
+            switchToStep(target, { deferSave: true });
+          }
+        });
+      } else {
+        scheduler.cancel();
+      }
     },
-    [flushSave],
+    [flushSave, getAutoAdvanceScheduler, switchToStep],
   );
 
-  // 切后台 / 关页 / 组件卸载时立即 flush：学生刚改完就切走时，改动还在 800ms debounce 里，
-  // 不 flush 就会丢 —— 这是「作答不能静默丢失」的最后防线。
+  // 交卷进入提交中时立刻取消待执行的自动跳题
   useEffect(() => {
+    if (submitting) getAutoAdvanceScheduler().cancel();
+  }, [submitting, getAutoAdvanceScheduler]);
+
+  // 切后台 / 关页 / 组件卸载时立即 flush，并取消待触发的自动跳题（避免切到表格窗口时后台切题）
+  useEffect(() => {
+    const scheduler = getAutoAdvanceScheduler();
     const onVisibilityChange = () => {
-      if (document.hidden) void flushSave();
+      if (document.hidden) {
+        scheduler.cancel();
+        void flushSave();
+      }
     };
     const onBeforeUnload = () => {
+      scheduler.cancel();
       void flushSave({ keepalive: true });
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
+      scheduler.cancel();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('beforeunload', onBeforeUnload);
       void flushSave(); // 页面内跳走（卸载）时最后兜底一次
     };
-  }, [flushSave]);
-
-  /** 切题前先把仍在 debounce 里的作答 flush 落库，不丢刚选的选项 */
-  const switchToStep = useCallback(
-    (next: number) => {
-      void flushSave();
-      setCurrentStep(next);
-    },
-    [flushSave],
-  );
+  }, [flushSave, getAutoAdvanceScheduler]);
 
   /**
-   * 交卷前置检查：先把最后一笔作答 flush 落库（等保存链完成），再检查客观题未作答情况。
+   * 交卷前置检查：先把最后一笔作答 flush 落库（等保存链完成），再检查未保存/未作答情况。
    * 客观题在页面内作答、最容易漏，交卷前明确列出未作答题号让学生确认；
    * 现有交卷确认（Modal.confirm + doSubmit）在 useExamSession.handleSubmit，不动它，这里只做前置检查。
    */
   const confirmSubmit = useCallback(() => {
-    // 最早交卷本地兜底：按钮已禁用，这里防御"到点瞬间的竞态点击"，以服务端返回为准
-    if (submitAllowedAt !== null && Date.now() < submitAllowedAt) {
-      const remainMin = Math.max(1, Math.ceil((submitAllowedAt - Date.now()) / 60000));
+    if (flushingSubmitRef.current || submittingRef.current) return;
+    getAutoAdvanceScheduler().cancel();
+    // 最早交卷本地兜底：使用同步后的服务端时间 serverNow()，防止机房慢钟误拦截
+    const currentNow = serverNow();
+    if (submitAllowedAt !== null && currentNow < submitAllowedAt) {
+      const remainMin = Math.max(1, Math.ceil((submitAllowedAt - currentNow) / 60000));
       message.warning(`最早交卷时间未到，约 ${remainMin} 分钟后可交卷`);
       return;
     }
-    void flushSave().finally(() => {
-      const unanswered = questions
+
+    flushingSubmitRef.current = true;
+    setFlushingSubmit(true);
+
+    const proceedToSubmitChecks = () => {
+      const unanswered = questionsRef.current
         .map((q, i) => ({ q, i }))
         .filter(({ q }) => isObjectiveQuestion(q.type) && !hasObjectiveAnswer(answersRef.current[q.id]))
         .map(({ i }) => i + 1);
@@ -256,30 +386,62 @@ export function WpsExamDoingPage() {
         return;
       }
       handleSubmit();
+    };
+
+    void flushSave().finally(() => {
+      flushingSubmitRef.current = false;
+      setFlushingSubmit(false);
+      // 关键防丢：若最后一次 PUT 失败，dirtyRef 仍留有未落库作答，绝不静默继续交卷
+      if (dirtyRef.current.size > 0) {
+        Modal.confirm({
+          title: `有 ${dirtyRef.current.size} 道客观题尚未保存到服务器`,
+          content: '网络异常导致部分刚选的客观题尚未保存成功。建议点击「取消」返回页面重试保存后再交卷；若仍要交卷，未保存的改动将不会计分。',
+          okText: '放弃未保存改动并交卷',
+          okButtonProps: { danger: true },
+          cancelText: '返回重试保存',
+          onOk: () => proceedToSubmitChecks(),
+        });
+        return;
+      }
+      proceedToSubmitChecks();
     });
-  }, [flushSave, questions, handleSubmit, submitAllowedAt]);
+  }, [flushSave, getAutoAdvanceScheduler, handleSubmit, submitAllowedAt]);
 
   const loadExam = useCallback(() => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     api.get(`/my-exams/${id}`).then(res => {
+      if (seq !== loadSeqRef.current) return;
       const d = res.data;
       setData(d);
+      const nextQuestions: StudentExamQuestion[] = d.questions ?? [];
+      setCurrentStep((prev) => {
+        const clamped = nextQuestions.length > 0 ? Math.min(prev, nextQuestions.length - 1) : 0;
+        currentStepRef.current = clamped;
+        return clamped;
+      });
       // 恢复客观题已保存的作答（刷新/断线重进不丢答案）：
-      // 服务端存于 submission.details[].answerJson.answer（单选/判断为 string，多选为 string[]）。
-      // 本地还有未保存成功（dirty）的作答时优先保留本地值，避免重新拉卷把刚选的答案冲掉。
+      // 仅对尚未落库成功（dirtyRef）的题保留本地值，其余一律以服务端最新为准
       const restored = restoreObjectiveAnswers(d.submission?.details);
-      const merged = { ...restored, ...answersRef.current };
+      const merged: Record<string, ObjectiveAnswerValue> = { ...restored };
+      dirtyRef.current.forEach((qid) => {
+        if (qid in answersRef.current) merged[qid] = answersRef.current[qid];
+      });
       answersRef.current = merged;
       setAnswers(merged);
       // 优先用服务端下发的时间戳：随到随考模式下每人截止时间不同（开考时刻 + 时长，
       // 且不越过批次窗口），只有服务端算得准；本地推算仅作为老接口/字段缺失时的兜底。
       const dl = typeof d.deadline === 'number' ? d.deadline : computeExamDeadline(d.exam);
-      if (dl !== null) setDeadline(dl);
+      deadlineRef.current = dl;
+      setDeadline(dl);
       setSubmitAllowedAt(typeof d.submitAllowedAt === 'number' ? d.submitAllowedAt : null);
     }).catch((err) => {
+      if (seq !== loadSeqRef.current) return;
       setLoadError(err.response?.data?.message || '网络异常，请稍后重试');
-    }).finally(() => setLoading(false));
+    }).finally(() => {
+      if (seq === loadSeqRef.current) setLoading(false);
+    });
   }, [id]);
 
   useEffect(() => {
@@ -306,9 +468,22 @@ export function WpsExamDoingPage() {
   const submitBlockedMinutes = submitBlocked ? Math.max(1, Math.ceil((submitAllowedAt! - now) / 60000)) : 0;
   const earliestSubmitMinutes = Number(data?.exam?.settings?.earliestSubmitMinutes || 0);
 
+  const currentQuestion = questions[currentStep];
+  const currentQuestionId = currentQuestion?.id;
+  const currentQuestionType = currentQuestion?.type;
+  // 稳定化 onChange 回调引用：避免 1Hz 倒计时刷新打断 antd RadioGroup 的 React.memo
+  const handleCurrentObjectiveChange = useCallback(
+    (value: ObjectiveAnswerValue, meta?: ObjectiveAnswerChangeMeta) => {
+      if (!currentQuestionId || !currentQuestionType) return;
+      handleObjectiveChange(currentQuestionId, currentQuestionType, value, meta);
+    },
+    [currentQuestionId, currentQuestionType, handleObjectiveChange],
+  );
+
   useEffect(() => {
     // 到点判定同样用服务端时间：本机钟快了也不提前收卷，钟慢了也不拖延收卷
     if (deadline && serverNow() >= deadline) {
+      getAutoAdvanceScheduler().cancel();
       // 到点自动交卷前，先把仍在 debounce 里的作答落库（与手动交卷同一口径）。
       // 有待保存内容时最多每 3 秒重试一次，网络故障时不与自动交卷抢着刷失败请求。
       if (dirtyRef.current.size > 0 && Date.now() - lastAutoFlushAtRef.current > 3000) {
@@ -318,7 +493,7 @@ export function WpsExamDoingPage() {
         handleTimerFinish();
       }
     }
-  }, [now, deadline, handleTimerFinish, flushSave]);
+  }, [now, deadline, handleTimerFinish, flushSave, getAutoAdvanceScheduler]);
 
   const wpsTable = data?.wpsTable || null;
   const hasExamWpsTable = !!wpsTable?.shareUrl;
@@ -363,9 +538,15 @@ export function WpsExamDoingPage() {
     );
   }
 
-  const currentQuestion = questions[currentStep];
   const totalQuestions = questions.length;
   const progressPercent = totalQuestions > 0 ? Math.round(((currentStep + 1) / totalQuestions) * 100) : 0;
+  const submitBusy = submitting || flushingSubmit;
+  const submitBlockedTooltip = submitBlocked
+    ? earliestSubmitMinutes > 0
+      ? `开考 ${earliestSubmitMinutes} 分钟内不可交卷（约 ${submitBlockedMinutes} 分钟后可交卷）`
+      : `最早交卷时间未到（约 ${submitBlockedMinutes} 分钟后可交卷）`
+    : undefined;
+  const hasAutoAdvanceQuestions = questions.some((q) => canAutoAdvanceQuestionType(q.type));
 
   // 按当前题型决定是否显示右侧表格：客观题不占布局，实操题恢复分栏。
   // 面板本身保持挂载（hidden），避免 iframe 重载与独立窗口跟踪断线。
@@ -383,7 +564,7 @@ export function WpsExamDoingPage() {
   return (
     <FullscreenGuard
       active={true}
-      onExit={handleFullscreenExit}
+      onExit={handleFullscreenExitSafe}
       onForceContinue={handleFullscreenUnavailable}
       suspended={workbenchOpen}
     >
@@ -401,7 +582,7 @@ export function WpsExamDoingPage() {
             {/* Progress */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Text style={{ fontSize: 13, color: '#666', whiteSpace: 'nowrap' }}>
-                第 {currentStep + 1}/{totalQuestions} 题
+                第 {totalQuestions > 0 ? currentStep + 1 : 0}/{totalQuestions} 题
               </Text>
               <Progress
                 percent={progressPercent}
@@ -450,17 +631,9 @@ export function WpsExamDoingPage() {
             )}
 
             {/* 最早交卷未到：按钮禁用 + 悬停说明（disabled 的 antd 按钮不触发 Tooltip，需外层 span 承接） */}
-            <Tooltip
-              title={
-                submitBlocked
-                  ? earliestSubmitMinutes > 0
-                    ? `开考 ${earliestSubmitMinutes} 分钟内不可交卷（约 ${submitBlockedMinutes} 分钟后可交卷）`
-                    : `最早交卷时间未到（约 ${submitBlockedMinutes} 分钟后可交卷）`
-                  : undefined
-              }
-            >
+            <Tooltip title={submitBlockedTooltip}>
               <span>
-                <Button type="primary" danger icon={<CheckOutlined />} onClick={confirmSubmit} loading={submitting} disabled={submitBlocked}>
+                <Button type="primary" danger icon={<CheckOutlined />} onClick={confirmSubmit} loading={submitBusy} disabled={submitBlocked}>
                   交卷
                 </Button>
               </span>
@@ -502,7 +675,7 @@ export function WpsExamDoingPage() {
             overflow: 'hidden',
           }}>
             {/* Question area */}
-            <div style={{ flex: 1, overflow: 'auto', padding: 20 }}>
+            <div ref={questionScrollRef} style={{ flex: 1, overflow: 'auto', padding: 20 }}>
               {/* 客观题展开全宽时限宽居中（960px），避免长行阅读；实操题仍受 420 栏宽约束 */}
               <div
                 key={currentQuestion?.id || 'empty'}
@@ -583,25 +756,56 @@ export function WpsExamDoingPage() {
                       <ObjectiveAnswer
                         question={currentQuestion}
                         value={answers[currentQuestion.id] ?? null}
-                        onChange={handleObjectiveChange(currentQuestion.id)}
-                        disabled={submitting}
+                        onChange={handleCurrentObjectiveChange}
+                        disabled={submitBusy}
                       />
-                      {/* 轻量保存状态：成功只有一行小字（不弹 message 打扰考试），失败在横幅有重试入口 */}
-                      <div style={{ marginTop: 12, paddingTop: 8, borderTop: '1px solid #f0f0f0', minHeight: 22 }}>
-                        {saveStatus.state === 'saving' && (
-                          <Text type="secondary" style={{ fontSize: 12 }}>保存中…</Text>
-                        )}
-                        {saveStatus.state === 'saved' && saveStatus.savedAt && (
-                          <Text type="secondary" style={{ fontSize: 12 }}>
-                            <CheckOutlined style={{ color: '#52c41a', marginRight: 4 }} />
-                            已保存 {formatSavedTime(saveStatus.savedAt)}
-                          </Text>
-                        )}
-                        {saveStatus.state === 'error' && (
-                          <Text type="danger" style={{ fontSize: 12 }}>
-                            <WarningOutlined style={{ marginRight: 4 }} />
-                            保存失败：{saveStatus.error}
-                          </Text>
+                      {/* 轻量保存状态 + 自动下一题开关（仅单选/判断展示，避免在多选题下造成误解） */}
+                      <div style={{
+                        marginTop: 12,
+                        paddingTop: 8,
+                        borderTop: '1px solid #f0f0f0',
+                        minHeight: 22,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                      }}>
+                        <div>
+                          {saveStatus.state === 'saving' && (
+                            <Text type="secondary" style={{ fontSize: 12 }}>保存中…</Text>
+                          )}
+                          {saveStatus.state === 'saved' && saveStatus.savedAt && (
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              <CheckOutlined style={{ color: '#52c41a', marginRight: 4 }} />
+                              已自动保存 {formatSavedTime(saveStatus.savedAt)}
+                            </Text>
+                          )}
+                          {saveStatus.state === 'error' && (
+                            <Text type="danger" style={{ fontSize: 12 }}>
+                              <WarningOutlined style={{ marginRight: 4 }} />
+                              保存失败：{saveStatus.error}
+                            </Text>
+                          )}
+                        </div>
+                        {canAutoAdvanceQuestionType(currentQuestion.type) && (
+                          <Tooltip title="单选题和判断题选完选项后自动跳转下一题（方向键浏览选项不触发跳转）">
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <Switch
+                                id={autoAdvanceSwitchId}
+                                size="small"
+                                checked={autoAdvance}
+                                disabled={submitBusy}
+                                onChange={handleAutoAdvanceToggle}
+                              />
+                              <label
+                                htmlFor={autoAdvanceSwitchId}
+                                style={{ fontSize: 12, color: 'rgba(0, 0, 0, 0.65)', cursor: submitBusy ? 'not-allowed' : 'pointer', userSelect: 'none' }}
+                              >
+                                选完自动下一题
+                              </label>
+                            </span>
+                          </Tooltip>
                         )}
                       </div>
                     </Card>
@@ -675,7 +879,7 @@ export function WpsExamDoingPage() {
             }}>
               <Button
                 size="large"
-                disabled={currentStep === 0}
+                disabled={currentStep <= 0}
                 onClick={() => switchToStep(currentStep - 1)}
                 icon={<LeftOutlined />}
                 style={{ flex: 1, height: 44 }}
@@ -693,17 +897,21 @@ export function WpsExamDoingPage() {
                   下一题
                 </Button>
               ) : (
-                <Button
-                  type="primary"
-                  size="large"
-                  onClick={confirmSubmit}
-                  loading={submitting}
-                  disabled={submitBlocked}
-                  icon={<CheckOutlined />}
-                  style={{ flex: 1, height: 44 }}
-                >
-                  提交答卷
-                </Button>
+                <Tooltip title={submitBlockedTooltip}>
+                  <span style={{ flex: 1, display: 'flex' }}>
+                    <Button
+                      type="primary"
+                      size="large"
+                      onClick={confirmSubmit}
+                      loading={submitBusy}
+                      disabled={submitBlocked}
+                      icon={<CheckOutlined />}
+                      style={{ flex: 1, height: 44 }}
+                    >
+                      提交答卷
+                    </Button>
+                  </span>
+                </Tooltip>
               )}
             </div>
 
@@ -713,10 +921,10 @@ export function WpsExamDoingPage() {
               display: 'flex', alignItems: 'center', gap: 16, flexShrink: 0,
               padding: '6px 20px', background: '#fff', borderTop: '1px solid #f0f0f0',
             }}>
-              <a style={{ fontSize: 12, color: '#666' }} onClick={() => setHelpModal('tips')}>
+              <a style={{ fontSize: 12, color: '#666' }} onClick={() => openHelpModal('tips')}>
                 <QuestionCircleOutlined style={{ marginRight: 4 }} />作答提示
               </a>
-              <a style={{ fontSize: 12, color: '#666' }} onClick={() => setHelpModal('troubleshoot')}>
+              <a style={{ fontSize: 12, color: '#666' }} onClick={() => openHelpModal('troubleshoot')}>
                 <QuestionCircleOutlined style={{ marginRight: 4 }} />遇到问题？
               </a>
               <span style={{ marginLeft: 'auto', fontSize: 12, color: '#aeaeb2' }}>
@@ -752,7 +960,10 @@ export function WpsExamDoingPage() {
         <ol style={{ paddingLeft: 20, lineHeight: 2 }}>
           <li>所有操作在右侧的 WPS 多维表格中完成，不需要手动保存——系统会自动读取表格数据判分。</li>
           <li>表格显示不开时，点击表格面板右上角切换到「独立窗口工作台」；切到表格窗口不会计入切屏。</li>
-          <li>客观题选择后自动保存（页面会显示「已保存」时间），保存失败会给出重试入口，作答不会丢失。</li>
+          <li>
+            客观题选择后自动保存（页面会显示「已自动保存」时间），保存失败会给出重试入口，作答不会丢失
+            {hasAutoAdvanceQuestions ? '；单选题和判断题选完后会自动跳转下一题（可在作答区右下角关闭），多选题需手动点击「下一题」' : ''}。
+          </li>
           <li>考试时间结束后系统自动交卷，请合理分配作答时间。</li>
         </ol>
       </Modal>
