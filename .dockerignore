@@ -25,6 +25,13 @@ uploads/
 docs/
 mockups/
 test_screenshots/
+test-results/
+backups/
+.superpowers/
+.remember/
+e2e/
+tests/
+*.xlsx
 scripts/
 .pclaude/
 node_modules/
