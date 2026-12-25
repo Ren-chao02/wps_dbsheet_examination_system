@@ -17,6 +17,7 @@ import api from '../../services/api';
 import type { Paper } from '../../types';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/auth';
+import { filterSelectableBatches } from '../../utils/batch-filter';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -168,7 +169,7 @@ export function ExamWizard() {
         api.get('/users?role=student&pageSize=500').catch(() => ({ data: { data: [] } })),
       ]);
 
-      setBatches(batchRes.data?.data || []);
+      setBatches(filterSelectableBatches(batchRes.data?.data || []));
       setPapers(paperRes.data?.data || []);
       setAvailableRooms(roomRes.data?.data || []);
       setStudents(studentRes.data?.data || []);
@@ -393,6 +394,7 @@ export function ExamWizard() {
                       allowClear
                       showSearch
                       optionFilterProp="children"
+                      notFoundContent="暂无未结束的批次"
                       onChange={(value) => {
                         if (value) {
                           const batch = batches.find(b => b.id === value);

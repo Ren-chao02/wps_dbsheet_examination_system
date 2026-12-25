@@ -27,6 +27,7 @@ import {
   ExclamationCircleOutlined,
   CheckCircleOutlined,
   ExpandAltOutlined,
+  EyeOutlined,
 } from '@ant-design/icons';
 import api from '../../services/api';
 import { useAuthStore } from '../../stores/auth';
@@ -255,7 +256,7 @@ export function AutoGradingPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 280,
+      width: 340,
       render: (_: any, r: ExamWithCounts) => (
         <Space>
           <Button
@@ -266,6 +267,15 @@ export function AutoGradingPage() {
           >
             {expandedExamId === r.id ? '收起详情' : '查看答卷'}
           </Button>
+          {r.totalSubmissions > 0 && (
+            <Button
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => navigate(`/teacher/grading/${r.id}`)}
+            >
+              查看明细 / 调分
+            </Button>
+          )}
           {(r.submittedCount > 0 || r.gradingCount > 0) && (
             <Button
               size="small"
@@ -423,8 +433,21 @@ export function AutoGradingPage() {
                         color: '#999',
                       }}
                     >
-                      <CheckCircleOutlined style={{ fontSize: 20, marginRight: 8 }} />
-                      暂无待批改答卷
+                      <CheckCircleOutlined style={{ fontSize: 20, marginRight: 8, color: '#52c41a' }} />
+                      {record.gradedCount > 0 ? (
+                        <>
+                          暂无待批改答卷（已自动评分 {record.gradedCount} 份）
+                          <Button
+                            type="link"
+                            size="small"
+                            onClick={() => navigate(`/teacher/grading/${record.id}`)}
+                          >
+                            查看明细 / 手动调分
+                          </Button>
+                        </>
+                      ) : (
+                        '暂无待批改答卷'
+                      )}
                     </div>
                   ) : (
                     <Table

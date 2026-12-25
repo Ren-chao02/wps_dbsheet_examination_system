@@ -11,6 +11,7 @@ import dayjs from 'dayjs';
 import { useSearchParams } from 'react-router-dom';
 import api from '../../services/api';
 import type { Invitation, ClassOption } from '../../types';
+import { copyToClipboard } from '../../utils/clipboard';
 
 const { Title } = Typography;
 
@@ -82,13 +83,22 @@ export default function InvitationManagement() {
     }
   };
 
-  const handleCopy = (inv: Invitation) => {
+  const handleCopy = async (inv: Invitation) => {
     const link = `${window.location.origin}/join/${inv.code}`;
-    navigator.clipboard.writeText(link).then(() => {
-      message.success('链接已复制到剪贴板');
-    }).catch(() => {
-      message.error('复制失败，请手动复制');
-    });
+    const ok = await copyToClipboard(link);
+    if (ok) {
+      message.success('邀请链接已复制到剪贴板');
+    } else {
+      Modal.info({
+        title: '请手动复制邀请链接',
+        content: (
+          <Typography.Paragraph copyable style={{ marginTop: 12, marginBottom: 0 }}>
+            {link}
+          </Typography.Paragraph>
+        ),
+        okText: '知道了',
+      });
+    }
   };
 
   const handleDisable = (inv: Invitation) => {

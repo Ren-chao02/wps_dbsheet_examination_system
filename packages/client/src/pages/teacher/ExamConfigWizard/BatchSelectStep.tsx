@@ -3,6 +3,7 @@ import { Form, Select, Button, DatePicker, Tag, Descriptions, message, Alert, In
 import dayjs from 'dayjs';
 import api from '../../../services/api';
 import type { WizardExam } from './index';
+import { filterSelectableBatches } from '../../../utils/batch-filter';
 
 interface BatchSelectStepProps {
   onCreated: (exam: WizardExam) => void;
@@ -22,7 +23,7 @@ export function BatchSelectStep({ onCreated }: BatchSelectStepProps) {
 
   useEffect(() => {
     api.get('/batches?pageSize=100')
-      .then(res => setBatches((res.data?.data || []).filter((b: any) => b.status !== 'archived')))
+      .then(res => setBatches(filterSelectableBatches(res.data?.data || [])))
       .catch(() => message.error('加载批次失败'));
   }, []);
 
@@ -98,6 +99,7 @@ export function BatchSelectStep({ onCreated }: BatchSelectStepProps) {
           placeholder="请选择考试批次"
           showSearch
           optionFilterProp="children"
+          notFoundContent="暂无未结束的批次，请先创建考试批次"
           onChange={handleBatchChange}
         >
           {batches.map(b => (
@@ -169,7 +171,8 @@ export function BatchSelectStep({ onCreated }: BatchSelectStepProps) {
                   style={{ width: '100%' }}
                   disabledDate={(current) => {
                     if (!current) return false;
-                    if (selectedBatch.startTime) return current.isBefore(dayjs(selectedBatch.startTime), 'day');
+                    if (selectedBatch.startTime && current.isBefore(dayjs(selectedBatch.startTime), 'day')) return true;
+                    if (selectedBatch.endTime && current.isAfter(dayjs(selectedBatch.endTime), 'day')) return true;
                     return false;
                   }}
                 />

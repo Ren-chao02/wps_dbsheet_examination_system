@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useNavigate } from 'react-router-dom';
 import { Table, Button, Drawer, InputNumber, Tag, message, Space, Card, Descriptions, Divider, Alert, Tooltip, Collapse, Modal } from 'antd';
-import { CheckOutlined, CloseOutlined, ThunderboltOutlined, ExclamationCircleOutlined, CodeOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, ThunderboltOutlined, ExclamationCircleOutlined, CodeOutlined, ArrowLeftOutlined } from '@ant-design/icons';
 import api from '../../services/api';
 import { useAuthStore } from '../../stores/auth';
 import type { StudentSubmission, SubmissionDetail } from '../../types';
@@ -18,25 +18,42 @@ const actionLabels: Record<string, string> = {
   check_table_exists: '表存在',
   check_table_name: '表名称',
   check_table_count: '表数量',
+  check_table_fields: '表字段集',
+  check_primary_field: '主字段',
+  check_dashboard_exists: '仪表盘存在',
   check_field: '字段检查',
   check_field_count: '字段数量',
   check_field_required: '必填设置',
+  check_field_options: '选项配置',
+  check_field_format: '字段格式',
+  check_field_unique: '禁止重复',
+  check_field_default: '默认值',
   check_field_formula: '公式字段',
+  check_field_link_target: '关联目标表',
+  check_field_link_multiple: '允许多条关联',
+  check_field_prop: '字段属性',
+  check_lookup_config: '引用统计配置',
   check_linked_record: '关联记录',
   check_view_exists: '视图存在',
   check_view_type: '视图类型',
   check_view_filter: '视图筛选',
   check_view_sort: '视图排序',
   check_view_group: '视图分组',
+  check_view_field_hidden: '隐藏字段',
+  check_view_records: '视图筛选结果',
   check_form_exists: '表单存在',
   check_form_fields: '表单字段',
+  check_form_field_required: '表单必填',
+  check_form_field_props: '表单标题与说明',
   check_form_settings: '表单设置',
   check_record_exists: '记录存在',
   check_record_value: '记录值',
+  check_record_value_exact: '记录精确值',
   check_record_count: '记录数量',
 };
 
 export function GradingPage() {
+  const navigate = useNavigate();
   const { wpsToken } = useAuthStore();
   const { id } = useParams<{ id: string }>();
   const [submissions, setSubmissions] = useState<StudentSubmission[]>([]);
@@ -194,7 +211,7 @@ export function GradingPage() {
             </Space>
           )}
           {r.status === 'graded' && (
-            <Button size="small" onClick={() => openGrading(r)}>查看详情</Button>
+            <Button size="small" onClick={() => openGrading(r)}>查看明细 / 调分</Button>
           )}
         </Space>
       ),
@@ -204,7 +221,12 @@ export function GradingPage() {
   return (
     <div className="page-container">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <h2>阅卷</h2>
+        <Space>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/teacher/auto-grading')}>
+            返回自动阅卷
+          </Button>
+          <h2 style={{ margin: 0 }}>阅卷明细与调分</h2>
+        </Space>
         <Button type="primary" icon={<ThunderboltOutlined />} onClick={async () => {
           if (!wpsToken?.accessToken) {
             message.warning('未配置 WPS access_token，请先在「WPS Token 管理」中手动回填');

@@ -119,7 +119,14 @@ export default function StudentJoinPage() {
           <Result
             status="success"
             title="申请已提交！"
-            subTitle="您的入班申请已成功提交，请等待教师审批。审批通过后您将可以使用学号登录系统。"
+            subTitle={
+              <>
+                <div>您的入班申请已成功提交，请等待教师审批。</div>
+                <div style={{ marginTop: 8 }}>
+                  审批通过后请使用<strong>学号</strong>登录，默认初始密码为<strong>学号后 6 位</strong>（不足 6 位则为完整学号），登录后建议及时修改密码。
+                </div>
+              </>
+            }
             extra={
               <Button type="primary" href="/login">
                 去登录
@@ -263,7 +270,7 @@ export default function StudentJoinPage() {
 
         <div style={{ textAlign: 'center', marginTop: 16 }}>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            提交后需等待教师审批，审批通过后方可使用学号登录
+            提交后需等待教师审批，审批通过后使用学号登录（初始密码为学号后 6 位）
           </Text>
         </div>
       </Card>

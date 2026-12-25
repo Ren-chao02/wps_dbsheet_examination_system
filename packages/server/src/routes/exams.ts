@@ -182,11 +182,19 @@ examRouter.post('/', async (req: Request, res: Response) => {
     if (data.batchId) {
       const batch = await prisma.examBatch.findUnique({
         where: { id: data.batchId },
-        select: { startTime: true, endTime: true, examMode: true, examDuration: true },
+        select: { status: true, startTime: true, endTime: true, examMode: true, examDuration: true },
       });
 
       if (!batch) {
         return res.status(400).json({ message: '批次不存在' });
+      }
+
+      if (
+        batch.status === 'completed' ||
+        batch.status === 'archived' ||
+        (batch.endTime && batch.endTime <= new Date())
+      ) {
+        return res.status(400).json({ message: '该批次已结束，不能在该批次下创建考试' });
       }
 
       if (batch.examMode === 'unified') {

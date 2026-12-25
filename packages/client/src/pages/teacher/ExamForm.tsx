@@ -7,6 +7,7 @@ import api from '../../services/api';
 import type { Paper, PaperQuestion } from '../../types';
 import { showPreflightError } from '../../components/exam/PreflightIssueModal';
 import { buildExamPayload } from '../../utils/exam-form-payload';
+import { filterSelectableBatches, isBatchSelectable } from '../../utils/batch-filter';
 
 const { TextArea } = Input;
 
@@ -187,9 +188,17 @@ export function ExamForm() {
             </Col>
           </Row>
           <Form.Item name="batchId" label="所属批次">
-            <Select placeholder="选择批次以继承公共参数（可选）" allowClear showSearch optionFilterProp="children">
-              {batches.map((b: any) => (
-                <Select.Option key={b.id} value={b.id}>{b.name}</Select.Option>
+            <Select
+              placeholder="选择批次以继承公共参数（可选）"
+              allowClear
+              showSearch
+              optionFilterProp="children"
+              notFoundContent="暂无未结束的批次"
+            >
+              {filterSelectableBatches(batches, { currentBatchId: existingExam?.batchId }).map((b: any) => (
+                <Select.Option key={b.id} value={b.id}>
+                  {isBatchSelectable(b) ? b.name : `${b.name}（已结束）`}
+                </Select.Option>
               ))}
             </Select>
           </Form.Item>
